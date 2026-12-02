@@ -44,10 +44,6 @@ import UIKit
 enum TTWatchGuard {
     static let shortcutName = "TT Watch"
     static let cooldown: TimeInterval = 120
-    /// Old watchers (no pings): how long an open waits for one to report it,
-    /// and how recently heard counts as alive.
-    static let reportWait: TimeInterval = 8
-    static let recent: TimeInterval = 150
 
     private static let defaults = UserDefaults.standard
     private static let lock = NSLock()
@@ -147,39 +143,64 @@ enum TTWatchGuard {
         // Locked (or locking): can't be heard and can't be started.
         if !pda || (lk == 1 && LockState.trusted) { d.why = "locked"; return d }
 
-        guard activePings || lastEnded || lastHeard == nil else {
-            d.why = "old-watcher"
-            d.start = close ? false : await legacyOpen(now)
-            return d
-        }
+        // A watcher that doesn't ping beats only every ~6 minutes, so it counts as dead
+        // after 7 minutes of silence. Nothing here waits.
+        let window = activePings || lastEnded || lastHeard == nil ? fresh : oldWatcherSilence
+        if !activePings { d.why = "old-watcher" }
         if lastEnded || lastHeard == nil {
             d.why = "dead"
-        } else if let h = lastHeard, now.timeIntervalSince(h) < fresh {
+        } else if let h = lastHeard, now.timeIntervalSince(h) < window {
+            noteAlive(now)
             return d
-        } else if !close, let h = lastHeard, let p = previousEvent, h >= p.addingTimeInterval(-fresh) {
+        } else if !close, let h = lastHeard, let p = previousEvent, h >= p.addingTimeInterval(-window) {
             // Alive at the previous open/close and quiet since: the phone was locked.
             d.why = "after-lock"
             return d
         } else {
             d.why = "dead"
         }
+        if backingOff(now) { d.why = "backoff"; return d }
         d.start = claimStart(now)
         return d
     }
 
-    /// The rules for a TT Watch that doesn't ping: wait up to 8 s for it to
-    /// report this open, unless it was heard in the last 150 s.
-    private static func legacyOpen(_ now: Date) async -> Bool {
-        if let h = lastHeard, now.timeIntervalSince(h) < recent { return false }
-        let deadline = now.addingTimeInterval(reportWait)
-        while Date() < deadline {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if let h = lastHeard, h >= now.addingTimeInterval(-2) { return false }
-            if lastEnded { break }
-            if await isLocked() { return false }
+    /// Since 2026-11-25 23:05 iOS kills every TT Watch an automation starts within
+    /// about 4 minutes ("took too long to run"); 174 in a row. Each kill made the next
+    /// open start another, and after a few failures Shortcuts throttles the automation
+    /// ("Last attempt to run your Shortcut failed. Please wait"), which drops opens.
+    /// So: a start whose watcher is dead again within 15 minutes counts as a quick
+    /// death; after 2 in a row the app stops asking for 6 hours. A watcher that lives
+    /// past 15 minutes resets the count.
+    static let quickDeath: TimeInterval = 15 * 60
+    static let backoff: TimeInterval = 6 * 3600
+    static let oldWatcherSilence: TimeInterval = 7 * 60
+    static var quickDeaths: Int { defaults.integer(forKey: "watchQuickDeaths") }
+    static var backoffUntil: Date? { defaults.object(forKey: "watchBackoffUntil") as? Date }
+
+    private static func backingOff(_ now: Date) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let until = backoffUntil, now < until { return true }
+        // The last start: did its watcher die within 15 minutes? Judge each start once.
+        if let asked = lastStartAsked, now.timeIntervalSince(asked) > 60, now.timeIntervalSince(asked) < quickDeath,
+           defaults.object(forKey: "watchJudgedStart") as? Date != asked {
+            defaults.set(asked, forKey: "watchJudgedStart")
+            let n = quickDeaths + 1
+            defaults.set(n, forKey: "watchQuickDeaths")
+            if n >= 2 {
+                defaults.set(now.addingTimeInterval(backoff), forKey: "watchBackoffUntil")
+                defaults.set(0, forKey: "watchQuickDeaths")
+                return true
+            }
         }
-        if await isLocked() { return false }
-        return claimStart(now)
+        return false
+    }
+
+    /// A watcher heard more than 15 minutes after the last start lived: reset the count.
+    private static func noteAlive(_ now: Date) {
+        guard let asked = lastStartAsked, let h = lastHeard, h.timeIntervalSince(asked) > quickDeath,
+              quickDeaths > 0 else { return }
+        lock.withLock { defaults.set(0, forKey: "watchQuickDeaths") }
     }
 
     /// Data protection's view: locked once complete-protection files can't be read

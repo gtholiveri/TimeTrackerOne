@@ -76,6 +76,9 @@ struct StatusView: View {
                     WatchStatusRows()
                     LabeledContent("Starts asked by automations", value: "\(TTWatchGuard.startsAsked)")
                     LabeledContent("Extra copies told to stop", value: "\(TTWatchGuard.stopsSent)")
+                    if let until = TTWatchGuard.backoffUntil, until > Date() {
+                        LabeledContent("Restarts paused until", value: until.formatted(date: .omitted, time: .shortened))
+                    }
                 } header: {
                     Text("TT Watch")
                 } footer: {
