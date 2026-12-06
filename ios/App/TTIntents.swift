@@ -51,8 +51,10 @@ struct LogAppEventIntent: AppIntent {
 /// The actions an "App is opened" / "App is closed" automation runs directly,
 /// after Get Current App: no shortcut to import. iOS gives the automation no
 /// app name of its own, so Get Current App is what says which app it was.
-/// Returns whether TT Watch needs starting (TTWatchGuard), for the
-/// automation's next step: If true, Run Shortcut "TT Watch".
+/// That is the whole automation: the action writes one line on the phone and
+/// returns. The result is always false (it used to mean "TT Watch needs
+/// starting"; an automation must never run TT Watch, see TTWatchGuard), kept
+/// so automations that still test it keep working.
 private func logAppEvent(_ kind: String, current: String?) async -> Bool {
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     let at = Date()
@@ -69,7 +71,7 @@ private func logAppEvent(_ kind: String, current: String?) async -> Bool {
 struct LogAppOpenedIntent: AppIntent {
     static let title: LocalizedStringResource = "Log App Opened"
     static let description = IntentDescription(
-        "For the \"App is opened\" automation: put Get Current App first and pass its result in. Records it for TimeTracker and returns whether TT Watch needs starting. Never fails."
+        "For the \"App is opened\" automation: put Get Current App first and pass its result in. Saves it on the phone and returns at once; this is the automation's last step. Always returns false. Never fails."
     )
     static let openAppWhenRun = false
 
@@ -86,7 +88,7 @@ struct LogAppOpenedIntent: AppIntent {
 struct LogAppClosedIntent: AppIntent {
     static let title: LocalizedStringResource = "Log App Closed"
     static let description = IntentDescription(
-        "For the \"App is closed\" automation: put Get Current App first and pass its result in. Records it for TimeTracker and returns whether TT Watch needs starting. Never fails."
+        "For the \"App is closed\" automation: put Get Current App first and pass its result in. Saves it on the phone and returns at once; this is the automation's last step. Always returns false. Never fails."
     )
     static let openAppWhenRun = false
 

@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Runs on every launch, including iOS relaunching the app in the
         // background for a location event: monitoring must be restarted.
         TTSensors.shared.start()
+        // Lock and unlock, as the app sees them, with no shortcut running.
+        LockState.watch()
         // The background upload session must exist at launch so iOS can report
         // uploads it finished while the app wasn't running; then send what's waiting.
         TTUploader.shared.activate()
@@ -74,15 +76,11 @@ struct StatusView: View {
                 }
                 Section {
                     WatchStatusRows()
-                    LabeledContent("Starts asked by automations", value: "\(TTWatchGuard.startsAsked)")
                     LabeledContent("Extra copies told to stop", value: "\(TTWatchGuard.stopsSent)")
-                    if let until = TTWatchGuard.backoffUntil, until > Date() {
-                        LabeledContent("Restarts paused until", value: until.formatted(date: .omitted, time: .shortened))
-                    }
                 } header: {
                     Text("TT Watch")
                 } footer: {
-                    Text("The open/close automations start TT Watch when it stops answering app switches: Get Current App, Log App Opened (or Closed), then If its result is true, Run Shortcut TT-Watch.")
+                    Text("Optional. The open/close automations are only Get Current App, then Log App Opened (or Closed). They never start TT Watch: an automation that runs it fails with \"took too long to run\". Delete any If / Run Shortcut steps left in them.")
                 }
                 Section("This phone's copy") {
                     LabeledContent("Days kept", value: "\(TTArchive.days().count)")

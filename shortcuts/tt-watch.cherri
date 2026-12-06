@@ -22,10 +22,10 @@ hears about an unlock straight away even when it fires no automation. No
 files: the app is the only store on the phone. No relay URL either: the app
 already has it, so importing this shortcut asks nothing.
 
-Nobody needs to start it by hand. The "App is opened" / "App is closed"
-automations ask the app whether TT Watch is alive (it checks in every ~12 s
-while unlocked) and run it when it isn't. If that ever starts a second
-copy, Log TT Lines answers "stop" to the older one, which leaves.
+Start it by hand. Automations must never run it: Run Shortcut waits for it,
+it never ends, and iOS fails the automation ("took too long to run"). If a
+second copy is ever started, Log TT Lines answers "stop" to the older one,
+which leaves.
 */
 
 #define name TT Watch

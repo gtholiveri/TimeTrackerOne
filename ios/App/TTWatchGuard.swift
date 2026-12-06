@@ -1,41 +1,38 @@
-// Keeps TT Watch running without you: the open/close automations ask the app
-// whether the watcher is alive and start it themselves when it isn't.
+// What the app knows about TT Watch, and why the automations never start it.
 //
-// The automation's steps: Get Current App -> Log App Opened / Log App Closed,
-// which return "TT Watch needs starting" -> If <that> is true: Run Shortcut
-// "TT Watch".
+// The open/close automations must finish at once. Their steps are Get Current
+// App -> Log App Opened / Log App Closed, and that is all they may do. Until
+// 2026-12-06 the actions also answered "TT Watch needs starting" and the
+// automation ran TT Watch itself (If true: Run Shortcut). Run Shortcut waits
+// for the shortcut it runs, and TT Watch never ends, so the automation never
+// finished: since 2026-11-25 iOS kills such a run after about 4 minutes and
+// shows "Automation failed ... took too long to run", then throttles the
+// automation, which drops opens and closes. No rule about when to start
+// (cooldowns, the 6 h back-off) fixes that: every start is an error banner.
 //
-// How the app knows, at once and without waiting: TT Watch checks in with the
-// app at least every ~12 s while the phone is unlocked (a ping, or its real
-// lines), and keeps quiet only while locked (it can't hand anything over then;
-// it hands it all over within one tick, ~2 s, of the unlock). So the app looks
-// back at what it has heard:
+// So the actions always answer false. An automation that still has the old
+// If / Run Shortcut steps never reaches Run Shortcut; the steps can be
+// deleted. The answer stays a Bool so those automations keep working.
+//
+// The app still works out whether a watcher is alive, for the watch= field on
+// every open/close line and for the app's screens: TT Watch (when someone
+// runs it by hand) checks in at least every ~12 s while the phone is
+// unlocked, so
 //   - heard in the last 25 s: alive.
-//   - a close, and nothing for 25 s: dead. An app was just in front, so the
-//     phone was unlocked, and a live watcher would have checked in. Start it.
+//   - a close, and nothing for 25 s: dead.
 //   - an open, and nothing for 25 s: dead if it was already quiet at the
-//     previous open/close too (the phone was in use, nothing came). If it was
-//     alive then, the quiet stretch since is a lock, and its lines are a tick
-//     away; a watcher that died during the lock is caught by the next close.
-//   - a watcher that reached the end of its loop: dead.
-// Data from 11-23 to 11-25 (3,245 lines): 6 silent deaths in 2.5 days, never
-// an end line, and a close can't tell a lock from going Home by its app
-// (same app in 68% of locks and 51% of Home closes).
+//     previous open/close; otherwise the quiet stretch was a lock (after-lock).
+//   - a watcher that reached the end of its loop, or none ever: dead.
+// A TT Watch from before the pings (2026-11-26) beats every ~6 minutes, so it
+// counts as dead after 7 minutes of silence (old-watcher).
 //
-// Locking fires the close automation, and starting TT Watch while locked fails
-// ("requires privacy permissions that cannot be granted while your device is
-// locked", 2026-11-23). Data protection only says "locked" ~10 s after the
-// lock, too late for the close. So a close also reads SpringBoard's lock state
-// (notify "com.apple.springboard.lockstate"), logged as lk= on every open and
-// close line; the app trusts it once it has seen it read both 0 and 1. A dead
-// watcher found at a lock may still get a start that fails with that banner;
-// the next open starts it then.
+// Lock state without TT Watch: every open/close line carries lk= (SpringBoard's
+// lock state, notify "com.apple.springboard.lockstate") and pda= (data
+// protection), and LockState.watch() records a kind=lockstate line whenever
+// the state changes while the app's process is running.
 //
-// A TT Watch from before the pings (2026-11-26) gets the old rules: closes
-// never start it, and an open waits up to 8 s for it to report the switch.
-//
-// A false alarm would start a second watcher. The app keeps only the newest:
-// Log TT Lines answers "stop" to any other run, and TT Watch stops on it.
+// If two watchers ever run, the app keeps only the newest: Log TT Lines
+// answers "stop" to any other run, and TT Watch stops on it.
 
 import Foundation
 import notify
@@ -43,7 +40,6 @@ import UIKit
 
 enum TTWatchGuard {
     static let shortcutName = "TT Watch"
-    static let cooldown: TimeInterval = 120
 
     private static let defaults = UserDefaults.standard
     private static let lock = NSLock()
@@ -57,10 +53,6 @@ enum TTWatchGuard {
     static var lastEnded: Bool { defaults.bool(forKey: "watchLastEnded") }
     /// When an automation last ran (the phone was in use).
     static var lastInUse: Date? { defaults.object(forKey: "watchLastInUse") as? Date }
-    /// When the app last told an automation to start TT Watch.
-    static var lastStartAsked: Date? { defaults.object(forKey: "watchStartAsked") as? Date }
-    /// How many times it has, for the app's screen.
-    static var startsAsked: Int { defaults.integer(forKey: "watchStartsAsked") }
     /// How many times it told a watcher to stop (a newer one took over).
     static var stopsSent: Int { defaults.integer(forKey: "watchStopsSent") }
 
@@ -122,8 +114,9 @@ enum TTWatchGuard {
     static var activePings: Bool { defaults.bool(forKey: "watchActivePings") }
 
     struct Decision {
-        var start: Bool
-        /// alive, dead, locked or old-watcher rules, for the open/close line (watch=).
+        /// Always false: an automation must never run TT Watch (see the top of this file).
+        let start = false
+        /// alive, dead, after-lock, locked or old-watcher, for the open/close line (watch=).
         var why: String
         /// SpringBoard lock state at the event: 1 locked, 0 not, - unreadable.
         var lockState: String
@@ -131,16 +124,17 @@ enum TTWatchGuard {
         var protectedData: String
     }
 
-    /// Called by the open/close actions. start is true when the automation should run TT Watch.
+    /// Called by the open/close actions: what the watcher looks like right now, for the line.
+    /// Never waits, and never asks the automation to start anything.
     static func decide(close: Bool) async -> Decision {
         let now = Date()
         let previousEvent = lastInUse
         markInUse(now)
         let lk = LockState.read()
         let pda = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
-        var d = Decision(start: false, why: "alive", lockState: lk.map(String.init) ?? "-", protectedData: pda ? "1" : "0")
+        var d = Decision(why: "alive", lockState: lk.map(String.init) ?? "-", protectedData: pda ? "1" : "0")
 
-        // Locked (or locking): can't be heard and can't be started.
+        // Locked (or locking): a watcher can't be heard now.
         if !pda || (lk == 1 && LockState.trusted) { d.why = "locked"; return d }
 
         // A watcher that doesn't ping beats only every ~6 minutes, so it counts as dead
@@ -150,7 +144,6 @@ enum TTWatchGuard {
         if lastEnded || lastHeard == nil {
             d.why = "dead"
         } else if let h = lastHeard, now.timeIntervalSince(h) < window {
-            noteAlive(now)
             return d
         } else if !close, let h = lastHeard, let p = previousEvent, h >= p.addingTimeInterval(-window) {
             // Alive at the previous open/close and quiet since: the phone was locked.
@@ -159,49 +152,10 @@ enum TTWatchGuard {
         } else {
             d.why = "dead"
         }
-        if backingOff(now) { d.why = "backoff"; return d }
-        d.start = claimStart(now)
         return d
     }
 
-    /// Since 2026-11-25 23:05 iOS kills every TT Watch an automation starts within
-    /// about 4 minutes ("took too long to run"); 174 in a row. Each kill made the next
-    /// open start another, and after a few failures Shortcuts throttles the automation
-    /// ("Last attempt to run your Shortcut failed. Please wait"), which drops opens.
-    /// So: a start whose watcher is dead again within 15 minutes counts as a quick
-    /// death; after 2 in a row the app stops asking for 6 hours. A watcher that lives
-    /// past 15 minutes resets the count.
-    static let quickDeath: TimeInterval = 15 * 60
-    static let backoff: TimeInterval = 6 * 3600
     static let oldWatcherSilence: TimeInterval = 7 * 60
-    static var quickDeaths: Int { defaults.integer(forKey: "watchQuickDeaths") }
-    static var backoffUntil: Date? { defaults.object(forKey: "watchBackoffUntil") as? Date }
-
-    private static func backingOff(_ now: Date) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if let until = backoffUntil, now < until { return true }
-        // The last start: did its watcher die within 15 minutes? Judge each start once.
-        if let asked = lastStartAsked, now.timeIntervalSince(asked) > 60, now.timeIntervalSince(asked) < quickDeath,
-           defaults.object(forKey: "watchJudgedStart") as? Date != asked {
-            defaults.set(asked, forKey: "watchJudgedStart")
-            let n = quickDeaths + 1
-            defaults.set(n, forKey: "watchQuickDeaths")
-            if n >= 2 {
-                defaults.set(now.addingTimeInterval(backoff), forKey: "watchBackoffUntil")
-                defaults.set(0, forKey: "watchQuickDeaths")
-                return true
-            }
-        }
-        return false
-    }
-
-    /// A watcher heard more than 15 minutes after the last start lived: reset the count.
-    private static func noteAlive(_ now: Date) {
-        guard let asked = lastStartAsked, let h = lastHeard, h.timeIntervalSince(asked) > quickDeath,
-              quickDeaths > 0 else { return }
-        lock.withLock { defaults.set(0, forKey: "watchQuickDeaths") }
-    }
 
     /// Data protection's view: locked once complete-protection files can't be read
     /// (about 10 s after the screen locks, with a passcode set).
@@ -214,16 +168,6 @@ enum TTWatchGuard {
     /// Records this automation run (the phone is in use), for the app's screens.
     private static func markInUse(_ now: Date) {
         lock.withLock { defaults.set(now, forKey: "watchLastInUse") }
-    }
-
-    /// One "yes" per cooldown, even when a close and an open ask at once.
-    private static func claimStart(_ now: Date) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if let asked = lastStartAsked, now.timeIntervalSince(asked) < cooldown { return false }
-        defaults.set(now, forKey: "watchStartAsked")
-        defaults.set(startsAsked + 1, forKey: "watchStartsAsked")
-        return true
     }
 
     static func field(_ key: String, in line: String) -> String? {
@@ -253,5 +197,38 @@ enum LockState {
 
     static var trusted: Bool {
         defaults.bool(forKey: "lockStateSeen0") && defaults.bool(forKey: "lockStateSeen1")
+    }
+
+    private static var watchToken: Int32 = -1
+    private static let queue = DispatchQueue(label: "tt.lockstate")
+
+    /// Records a kind=lockstate line (lk=1 locked, 0 unlocked) each time SpringBoard's
+    /// lock state changes while the app's process is running (it runs for every
+    /// Shortcuts action, and in the background while the location track is on).
+    /// A suspended app gets the change when it next runs, so ts is when the app saw
+    /// it, which can be later than the lock itself. Safe to call again and again.
+    static func watch() {
+        queue.sync {
+            guard watchToken == -1 else { return }
+            var token: Int32 = -1
+            let status = notify_register_dispatch("com.apple.springboard.lockstate", &token, queue) { t in
+                var state: UInt64 = 0
+                guard notify_get_state(t, &state) == 0 else { return }
+                note(state)
+            }
+            if status == 0 { watchToken = token }
+        }
+    }
+
+    /// Writes the line when the state differs from the last one written.
+    private static func note(_ state: UInt64) {
+        guard state == 0 || state == 1 else { return }
+        if state == 0 { defaults.set(true, forKey: "lockStateSeen0") }
+        if state == 1 { defaults.set(true, forKey: "lockStateSeen1") }
+        let last = defaults.object(forKey: "lockStateLogged") as? Int
+        guard last != Int(state) else { return }
+        defaults.set(Int(state), forKey: "lockStateLogged")
+        let line = TTLine.make(kind: "lockstate", [("lk", String(state))])
+        Task { await TTLog.shared.record([line]) }
     }
 }

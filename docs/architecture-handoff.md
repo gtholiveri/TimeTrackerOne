@@ -81,7 +81,7 @@ error banner offline. Shortcuts themselves make no network calls. The app also r
   from the motion coprocessor's 7-day history whenever the app runs.
 Fusion doesn't use these yet; they're stored raw.
 
-That's the whole phone setup: the app, TT Watch and the two automations. TT
+That's the whole phone setup: the app and the two automations, plus TT Watch if it's started by hand (the automations never start it, see Open questions). TT
 Sync, TT App Opened/Closed, the iCloud log files and the Trial 1/2 test
 shortcuts are retired (`test-harness/shortcuts/`).
 
@@ -246,13 +246,17 @@ written), and the dashboard.
 
 ## Open questions and known limits
 
-- **How TT Watch gets restarted.** No time limit showed on its first day (one
-  run lasted at least 1 h 51 min); the deaths matched TT Sync collisions,
-  which TT Watch no longer risks. Restart ideas, none tried:
-  - time-of-day, wake-up and charger automations; first test what starting
-    TT Watch does while one is already running;
-  - the open automation launching it when the relay reports the watcher dead.
-    "Run Shortcut" waits for the child to finish, which complicates this.
+- **TT Watch can't be kept alive by automations** (settled 2026-12-06). An
+  automation that runs TT Watch never finishes ("Run Shortcut" waits for the
+  child), and since 2026-11-25 iOS kills it after about 4 minutes with an
+  "Automation failed ... took too long to run" banner, then throttles the
+  automation. So the open/close actions always answer false and the
+  automations are only Get Current App → Log App Opened/Closed
+  (`ios/App/TTWatchGuard.swift`, `shortcuts/README.md`). TT Watch is optional
+  and started by hand. What it added, the lock state between app switches,
+  now comes from `lk=` on every open/close line and the app's own
+  `kind=lockstate` lines (not used by fusion yet). Open: whether a
+  hand-started TT Watch still lives for hours on this iOS.
 - **Offline** is handled by the app's queue since 2026-11-21 (not yet
   proven on the phone).
 - **Location, motion and WHOOP in fusion.** Stored raw; not used by
