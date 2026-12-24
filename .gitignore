@@ -20,3 +20,10 @@ server/data/
 # dashboard build
 server/dashboard/node_modules/
 server/dashboard/dist/
+ios/App/*.entitlements
+ios/BlockMonitor/Info.plist
+ios/BlockMonitor/*.entitlements
+ios/ShieldConfig/Info.plist
+ios/ShieldConfig/*.entitlements
+ios/ShieldAction/Info.plist
+ios/ShieldAction/*.entitlements

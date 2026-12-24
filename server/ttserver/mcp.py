@@ -78,6 +78,13 @@ TOOLS = [
           {**_HOURS, "source": {"type": "string", "enum": ["ios", "safari"], "description": "Default ios."},
            "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds."},
            "limit": {"type": "integer", "description": "At most this many, newest kept (default 2000)."}}),
+    _tool("get_block_state", "Blocking on the phone (read only): what is blocked now and until when, what is "
+          "queued or scheduled, recent blocks and how they ended (expired, lifted, overridden with his reason), "
+          "Screen Time authorization, block set names, deciders and today's budget. Creating, extending and "
+          "lifting blocks is not available over MCP: deciders use their own signed token (server/ttblock.py)."),
+    _tool("get_block_events", "The blocking audit log, oldest first: every command a decider sent and every "
+          "thing the phone did (received, rejected and why, active, lifted, overridden with reason, expired).",
+          {"after": {"type": "number", "description": "The `next` value from a previous call (unix seconds)."}}),
 ]
 
 
@@ -135,6 +142,11 @@ def call(relay, whoop, name: str, args: dict, state_json, activity_mod, labeler=
             raise ValueError("WHOOP isn't set up on the relay yet (TT_WHOOP_CLIENT_ID/SECRET, then /tt/whoop/connect)")
         since = datetime.now(timezone.utc) - timedelta(days=float(args.get("days") or 7))
         return {"status": whoop.status(), "records": whoop.records(args.get("kind") or None, since)}
+    if name in ("get_block_state", "get_block_events"):
+        blocking = getattr(relay, "blocking", None)
+        if blocking is None:
+            raise ValueError("the blocking API isn't set up on the relay (TT_BLOCK_DECIDERS)")
+        return blocking.state() if name == "get_block_state" else blocking.events(float(args.get("after") or 0))
     if name == "get_raw_lines":
         source = args.get("source") or "ios"
         kinds = set(args.get("kinds") or [])

@@ -53,6 +53,10 @@ revokes it alone:
     POST /mcp  (key as bearer or ?key=)   or   POST /mcp/KEY
         MCP server (streamable HTTP, stateless) with read-only tools for all of
         it: live state, summary, activity, location, motion, WHOOP, raw lines.
+    POST /tt/block/v1/blocks[/ID/extend|/ID/lift]   (a decider's own token, signed)
+    GET  /tt/block/v1/state|sets|events|blocks/ID      (decider token with read, or the key)
+    GET  /tt/block/v1/inbox?after=N                    (the phone, with the key)
+        The blocking API (blocking.py). The TT key can never block.
     GET  /tt/health
     GET  /app/
         The dashboard (server/dashboard, built into dashboard/dist).
@@ -76,7 +80,7 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import activity, awsync, claudelog, coverage, daystory, mcp
+from . import activity, awsync, blocking as blockmod, claudelog, coverage, daystory, mcp
 from .whoop import Whoop
 from .fusion import fuse
 from .labels import Labeler
@@ -114,6 +118,7 @@ class Relay:
         self.last_error: str | None = None
         self.last_sync: float | None = None
         self.prune_generic = True  # checked at start-up and after each rename
+        self.blocking = None       # blocking.Blocking, when TT_BLOCK_DECIDERS is set
 
     def mark(self, dev: str, earliest: datetime | None) -> None:
         if earliest is None:
@@ -216,7 +221,7 @@ def _iv(iv) -> dict:
 def make_handler(relay: Relay, key: str, aw_url: str, aw_api_key: str | None, ingest_key: str | None = None,
                  dashboard: str = DASHBOARD, labeler: Labeler | None = None,
                  read_keys: dict[str, str] | None = None, whoop: Whoop | None = None,
-                 public_url: str | None = None):
+                 public_url: str | None = None, blocking: blockmod.Blocking | None = None):
     aw = urllib.parse.urlsplit(aw_url)
     dashboard_root = os.path.realpath(dashboard)
 
@@ -354,18 +359,69 @@ def make_handler(relay: Relay, key: str, aw_url: str, aw_api_key: str | None, in
                 return self.send(200, whoop.records(q.get("kind"), since))
             return self.send(404, "not found\n")
 
+        def block_route(self, path: str):
+            """/tt/block/v1: deciders write with their own signed token; the TT key
+            reads (the phone's inbox, the owner's state) but can never block."""
+            if blocking is None:
+                return self.send(404, {"error": "not_set_up", "detail": "set TT_BLOCK_DECIDERS"})
+            auth = self.headers.get("Authorization", "")
+            bearer = auth[7:].strip() if auth.startswith("Bearer ") else None
+            decider = blocking.decider_for(bearer)
+            if decider is not None:
+                self.agent = f"decider:{decider.name}"
+            q = self.query()
+            try:
+                if self.command == "POST":
+                    try:
+                        body = self.body()
+                    except ValueError as e:
+                        return self.send(413, {"error": "invalid", "detail": str(e)})
+                    if decider is None:
+                        self.close_connection = True
+                        if self.authorized(read=True):
+                            return self.send(403, {"error": "scope", "detail": "the TimeTracker key can't block; "
+                                                   "use a decider token"})
+                        return self.send(401, {"error": "unauthenticated", "detail": "decider token required"})
+                    status, answer = blocking.command(decider, self.headers, path, body)
+                    return self.send(status, answer)
+                if path == blockmod.PREFIX + "/inbox":
+                    if decider is not None or not self.authorized():
+                        return self.send(401, {"error": "unauthenticated", "detail": "the phone's key only"})
+                    return self.send(200, blocking.inbox(int(q.get("after") or 0)))
+                if decider is not None:
+                    blocking.need(decider, "read")
+                elif not self.authorized(read=True):
+                    return self.send(401, {"error": "unauthenticated", "detail": "decider token or TimeTracker key"})
+                if path == blockmod.PREFIX + "/state":
+                    return self.send(200, blocking.state())
+                if path == blockmod.PREFIX + "/sets":
+                    return self.send(200, blocking.sets())
+                if path == blockmod.PREFIX + "/events":
+                    return self.send(200, blocking.events(float(q.get("after") or 0), min(int(q.get("limit") or 500), 2000)))
+                m = re.fullmatch(re.escape(blockmod.PREFIX) + r"/blocks/([^/]+)", path)
+                if m:
+                    b = blocking.block(m.group(1))
+                    return self.send(200, b) if b else self.send(404, {"error": "not_found", "detail": "no such block"})
+                return self.send(404, {"error": "not_found", "detail": "no such route"})
+            except blockmod.Refused as e:
+                return self.send(e.status, e.body())
+            except ValueError as e:
+                return self.send(400, {"error": "invalid", "detail": str(e)})
+
         # ------------------------------------------------------------ routes
 
         def do_OPTIONS(self):
             if self.path.startswith("/tt/"):
                 self.send(204, b"", extra={"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                                           "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                                           "Access-Control-Allow-Headers": "Authorization, Content-Type, TT-Timestamp, TT-Nonce, TT-Signature",
                                            "Access-Control-Max-Age": "86400"})
             else:
                 self.proxy()
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith(blockmod.PREFIX + "/"):
+                return self.block_route(path)
             if path == "/tt/health":
                 return self.send(200, {"ok": relay.last_error is None, "error": relay.last_error,
                                        "last_sync": relay.last_sync})
@@ -454,6 +510,8 @@ def make_handler(relay: Relay, key: str, aw_url: str, aw_api_key: str | None, in
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith(blockmod.PREFIX + "/"):
+                return self.block_route(path)
             if path in ("/tt/ingest", "/tt/safari"):
                 if not self.authorized(ingest=True):
                     return self.send(401, "bad key\n")
@@ -639,9 +697,19 @@ def main(argv=None) -> None:
                       os.environ["TT_WHOOP_CLIENT_SECRET"], key, log=log)
         threading.Thread(target=whoop.run_forever, daemon=True).start()
     daystory.start(relay, whoop, labeler, log=log)
+    blocking = None
+    if os.environ.get("TT_BLOCK_DECIDERS"):
+        try:
+            deciders = blockmod.parse_deciders(os.environ["TT_BLOCK_DECIDERS"],
+                                               [key, ingest_key or ""] + list(read_keys.values()))
+        except ValueError as e:
+            sys.exit(str(e))
+        blocking = blockmod.Blocking(os.path.join(data, "blocking.db"), relay.store, deciders)
+        relay.blocking = blocking  # for the read-only MCP tools
+        log("blocking API: deciders", ", ".join(f"{d.name} ({'+'.join(sorted(d.scopes))})" for d in deciders.values()))
     server = ThreadingHTTPServer((host, port), make_handler(relay, key, aw_url, aw_api_key, ingest_key, dashboard,
                                                             labeler, read_keys, whoop,
-                                                            os.environ.get("TT_PUBLIC_URL")))
+                                                            os.environ.get("TT_PUBLIC_URL"), blocking))
     log(f"tt-relay listening on {host}:{port}, ActivityWatch at {aw_url}, data in {data}")
     log("block labels from:", ", ".join(f"{p.name}/{p.model}" for p in labeler.chain) or "nobody (none configured)")
     try:

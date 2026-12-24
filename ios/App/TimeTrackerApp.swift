@@ -1,7 +1,23 @@
+import BackgroundTasks
 import SwiftUI
 import UIKit
+import UserNotifications
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    /// The shield's "Override…" notification, tapped: open the Block tab.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.notification.request.content.userInfo["tt"] as? String == "override" {
+            TTBlockGroup.defaults.set(true, forKey: "openOverride")
+        }
+        completionHandler()
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner])
+    }
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Runs on every launch, including iOS relaunching the app in the
@@ -15,6 +31,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // uploads it finished while the app wasn't running; then send what's waiting.
         TTUploader.shared.activate()
         Task { await TTLog.shared.flush() }
+        // Blocking: catch up on schedule edges and check the relay inbox, on
+        // every launch (location relaunches too) and on background refreshes.
+        UNUserNotificationCenter.current().delegate = self
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: TTBlockEngine.refreshTask, using: nil) { task in
+            TTBlockEngine.scheduleRefresh()
+            Task { @MainActor in
+                TTBlockEngine.shared.wake()
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                task.setTaskCompleted(success: true)
+            }
+        }
+        TTBlockEngine.kick()
+        TTBlockEngine.scheduleRefresh()
         return true
     }
 
@@ -31,6 +60,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct TimeTrackerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
+    @State private var tab = "day"
 
     init() {
         // Must run once while unlocked so the lock probe has its canary file.
@@ -39,17 +69,23 @@ struct TimeTrackerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                FusedDayView().tabItem { Label("Day", systemImage: "calendar.day.timeline.left") }
-                NavigationStack { TimelineView() }.tabItem { Label("Timeline", systemImage: "list.bullet.rectangle") }
-                NavigationStack { MapDayView() }.tabItem { Label("Map", systemImage: "map") }
-                WhoopView().tabItem { Label("WHOOP", systemImage: "heart.text.square") }
-                DataView().tabItem { Label("Data", systemImage: "chart.bar.doc.horizontal") }
+            TabView(selection: $tab) {
+                FusedDayView().tabItem { Label("Day", systemImage: "calendar.day.timeline.left") }.tag("day")
+                NavigationStack { TimelineView() }.tabItem { Label("Timeline", systemImage: "list.bullet.rectangle") }.tag("timeline")
+                NavigationStack { MapDayView() }.tabItem { Label("Map", systemImage: "map") }.tag("map")
+                BlockView().tabItem { Label("Block", systemImage: "hand.raised") }.tag("block")
+                WhoopView().tabItem { Label("WHOOP", systemImage: "heart.text.square") }.tag("whoop")
+                DataView().tabItem { Label("Data", systemImage: "chart.bar.doc.horizontal") }.tag("data")
             }
         }
         .onChange(of: phase) { _, now in
             if now == .background { TTHeart.shared.flush() }
             if now == .active {
+                TTBlockEngine.shared.wake()
+                if TTBlockGroup.defaults.bool(forKey: "openOverride") {
+                    TTBlockGroup.defaults.set(false, forKey: "openOverride")
+                    tab = "block"
+                }
                 TTSensors.shared.catchUpMotion()
                 Task { await TTLog.shared.flush() }
             }

@@ -65,6 +65,7 @@ private func logAppEvent(_ kind: String, current: String?) async -> Bool {
     ])
     await TTLog.shared.record([line])
     await MainActor.run { TTSensors.shared.catchUpMotion() }
+    TTBlockEngine.kick()  // check the block inbox; never waited for
     return d.start
 }
 

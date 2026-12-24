@@ -26,7 +26,13 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: Blocking
       - path: ../test-harness/ios-probe-app/LockProbe.swift
+    entitlements:
+      path: App/TimeTracker.entitlements
+      properties:
+        com.apple.developer.family-controls: true
+        com.apple.security.application-groups: [group.com.gtholiveri.timetracker]
     info:
       path: App/Info.plist
       properties:
@@ -40,7 +46,9 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSLocationWhenInUseUsageDescription: TimeTracker records the places you arrive at and leave, so your day's timeline knows where you were.
         NSLocationAlwaysAndWhenInUseUsageDescription: With Always, TimeTracker records where you go while it's closed, as a GPS track while you move. Lines go only to your own relay.
-        UIBackgroundModes: [location, bluetooth-central]
+        UIBackgroundModes: [location, bluetooth-central, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.gtholiveri.timetracker.blocks]
+        NSFaceIDUsageDescription: TimeTracker asks for Face ID before a new decider is allowed to block apps.
         NSBluetoothAlwaysUsageDescription: TimeTracker reads your heart rate, beat by beat, from WHOOP's heart rate broadcast or another Bluetooth heart rate sensor, for your day's timeline.
         NSMotionUsageDescription: TimeTracker records whether you're still, walking, running, cycling or in a vehicle, for your day's timeline.
         UILaunchScreen: {}
@@ -55,6 +63,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: TTSafari
+      - target: TTBlockMonitor
+      - target: TTShieldConfig
+      - target: TTShieldAction
 
   TTSafari:
     type: app-extension
@@ -81,9 +92,85 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gtholiveri.timetracker.safari
 
+  # Blocking (Screen Time): ios/Blocking is shared by the app and these three.
+  TTBlockMonitor:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BlockMonitor
+      - path: Blocking
+    entitlements:
+      path: BlockMonitor/TTBlockMonitor.entitlements
+      properties:
+        com.apple.developer.family-controls: true
+        com.apple.security.application-groups: [group.com.gtholiveri.timetracker]
+    info:
+      path: BlockMonitor/Info.plist
+      properties:
+        CFBundleDisplayName: TT Block Monitor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.deviceactivity.monitor-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).TTBlockMonitor
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtholiveri.timetracker.blockmonitor
+
+  TTShieldConfig:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShieldConfig
+      - path: Blocking
+    entitlements:
+      path: ShieldConfig/TTShieldConfig.entitlements
+      properties:
+        com.apple.developer.family-controls: true
+        com.apple.security.application-groups: [group.com.gtholiveri.timetracker]
+    info:
+      path: ShieldConfig/Info.plist
+      properties:
+        CFBundleDisplayName: TT Shield
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ManagedSettingsUI.shield-configuration-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).TTShieldConfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtholiveri.timetracker.shieldconfig
+
+  TTShieldAction:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShieldAction
+      - path: Blocking
+    entitlements:
+      path: ShieldAction/TTShieldAction.entitlements
+      properties:
+        com.apple.developer.family-controls: true
+        com.apple.security.application-groups: [group.com.gtholiveri.timetracker]
+    info:
+      path: ShieldAction/Info.plist
+      properties:
+        CFBundleDisplayName: TT Shield Action
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ManagedSettings.shield-action-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).TTShieldAction
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gtholiveri.timetracker.shieldaction
+
 schemes:
   TimeTracker:
     build:
       targets:
         TimeTracker: all
         TTSafari: all
+        TTBlockMonitor: all
+        TTShieldConfig: all
+        TTShieldAction: all
