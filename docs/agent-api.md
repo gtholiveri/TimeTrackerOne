@@ -60,6 +60,7 @@ Streamable HTTP, stateless, JSON answers. Tools, all read-only:
 | `get_activity` | Categorized segments in time order (one attention line, or per device) |
 | `get_location` | Phone GPS track points and visits, raw coordinates with accuracy |
 | `get_motion` | Phone motion changes: stationary, walking, running, cycling, automotive |
+| `get_heart_rate` | Beat-to-beat heart rate from WHOOP's Bluetooth broadcast via the phone: every sample with RR intervals (`every=0`) or mean/min/max per bucket (default 60 s), plus sensor link changes |
 | `get_whoop` | WHOOP cycles, recoveries, sleeps, workouts, profile, body, as WHOOP sends them |
 | `get_raw_lines` | Every raw line received, filterable by kind |
 | `get_claude_blocks` | Every stretch in Claude with the sessions, what was typed, and a blunt label, summary and kind |

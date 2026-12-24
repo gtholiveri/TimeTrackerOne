@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Runs on every launch, including iOS relaunching the app in the
         // background for a location event: monitoring must be restarted.
         TTSensors.shared.start()
+        // Heart rate from WHOOP's broadcast (or any BLE strap), once turned on in Setup.
+        TTHeart.shared.start()
         // Lock and unlock, as the app sees them, with no shortcut running.
         LockState.watch()
         // The background upload session must exist at launch so iOS can report
@@ -46,6 +48,7 @@ struct TimeTrackerApp: App {
             }
         }
         .onChange(of: phase) { _, now in
+            if now == .background { TTHeart.shared.flush() }
             if now == .active {
                 TTSensors.shared.catchUpMotion()
                 Task { await TTLog.shared.flush() }
@@ -107,6 +110,13 @@ struct StatusView: View {
                     Text("Choose \"Allow While Using App\", then \"Change to Always Allow\" when iOS asks again. Always is what lets TimeTracker record your GPS track, places and movement while it's closed.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section {
+                    HeartStatusRows()
+                } header: {
+                    Text("Heart rate")
+                } footer: {
+                    Text("Turn on Heart Rate Broadcast in the WHOOP app (Device settings), then tap Connect. Every beat's bpm and RR interval is kept on the phone and uploaded like everything else. It reconnects by itself; only force-quitting TimeTracker stops it.")
+                }
                 Section("Safari") {
                     Text("Settings → Apps → Safari → Extensions → TT Safari → on, All Websites: Allow. Then in Safari tap the extensions button → TT Safari and paste your relay URL.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -124,5 +134,25 @@ struct StatusView: View {
     private func refresh() async {
         pending = await TTLog.shared.pendingCount()
         tick += 1
+    }
+}
+
+struct HeartStatusRows: View {
+    @State private var tick = 0
+    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        let h = TTHeart.shared
+        Group {
+            LabeledContent("Status", value: h.enabled ? h.state : "Off")
+            if let bpm = h.lastBPM, let at = h.lastSample {
+                LabeledContent("Last", value: "\(bpm) bpm, \(TTTime.ago(at))")
+            }
+            Button(h.enabled ? "Look for sensor again" : "Connect heart rate") {
+                if h.enabled { h.forgetSensor() } else { h.enable() }
+            }
+        }
+        .id(tick)
+        .onReceive(timer) { _ in tick += 1 }
     }
 }

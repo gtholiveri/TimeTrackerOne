@@ -57,7 +57,7 @@ class MCP(unittest.TestCase):
                                  {"Authorization": f"Bearer {READ}"})
         names = {t["name"] for t in json.loads(body)["result"]["tools"]}
         self.assertTrue({"get_live_state", "get_daily_summary", "get_activity", "get_location",
-                         "get_motion", "get_whoop", "get_raw_lines", "get_coverage"} <= names)
+                         "get_motion", "get_whoop", "get_raw_lines", "get_coverage", "get_heart_rate"} <= names)
         self.assertNotIn(READ, out.getvalue())
 
     def test_bad_key(self):
@@ -74,6 +74,19 @@ class MCP(unittest.TestCase):
         self.assertTrue(self.call("get_whoop")["isError"])  # not configured here
         cov = json.loads(self.call("get_coverage", days=1)["content"][0]["text"])
         self.assertEqual(cov["days"][0]["ios"], {"loc": 1, "motion": 1, "open": 1})
+
+    def test_heart_rate(self):
+        ingest(self.relay, {}, "tt|src=ios|kind=hr|dev=Phone|ts=2099-01-01 10:00:00.000-08:00|n=3"
+                               "|bpm=70,72,90|t=0,10,615|rr=857/850,,667|sensor=WHOOP 4A\n"
+                               "tt|src=ios|kind=hrlink|dev=Phone|ts=2099-01-01 09:59:59.000-08:00|state=connected|sensor=WHOOP 4A")
+        every = json.loads(self.call("get_heart_rate", hours=1e7, every=0)["content"][0]["text"])
+        self.assertEqual(every["samples"], 3)
+        self.assertEqual(every["rows"][0], {"ts": "2099-01-01T10:00:00-08:00", "bpm": 70, "rr": [857, 850]})
+        self.assertNotIn("rr", every["rows"][1])
+        self.assertEqual(every["rows"][2]["ts"], "2099-01-01T10:01:01-08:00")
+        self.assertEqual(every["links"][0]["state"], "connected")
+        mins = json.loads(self.call("get_heart_rate", hours=1e7)["content"][0]["text"])
+        self.assertEqual([(r["n"], r["bpm"], r["min"], r["max"]) for r in mins["rows"]], [(2, 71.0, 70, 72), (1, 90.0, 90, 90)])
 
 
 if __name__ == "__main__":

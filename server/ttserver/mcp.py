@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from . import claudelog, coverage, daystory
+from . import claudelog, coverage, daystory, heart
 
 PROTOCOL = "2025-06-18"
 
@@ -62,6 +62,11 @@ TOOLS = [
           "course) and visits (arrive, depart, lat, lon), oldest first. Raw coordinates, not snapped.", _HOURS),
     _tool("get_motion", "The phone's motion activity changes (stationary, walking, running, cycling, "
           "automotive) with confidence, oldest first. ts is when the activity started.", _HOURS),
+    _tool("get_heart_rate", "Heart rate from the phone's Bluetooth link to WHOOP's heart rate broadcast (or a "
+          "strap): about one sample a second with RR intervals (ms between beats). every=0 gives every sample "
+          "with its RR intervals; otherwise buckets of `every` seconds (default 60) with mean/min/max bpm. "
+          "links lists the sensor connecting and dropping.",
+          {**_HOURS, "every": {"type": "number", "description": "Bucket size in seconds; 0 = every sample (keep hours small)."}}),
     _tool("get_whoop", "WHOOP records as WHOOP's API returns them: cycle (strain, kJ, HR), recovery "
           "(score, HRV, resting HR, SpO2, skin temp), sleep (stages, performance, need), workout, profile, body.",
           {"kind": {"type": "string", "enum": ["cycle", "recovery", "sleep", "workout", "profile", "body"],
@@ -69,7 +74,7 @@ TOOLS = [
            "days": {"type": "number", "description": "How many days back (default 7)."}}),
     _tool("get_raw_lines", "Every raw line the relay received, oldest first, for debugging or anything the "
           "other tools don't cover. Phone kinds: start/change/beat/end (TT Watch), open/close (automations), "
-          "loc/visit/locpause (location), motion.",
+          "loc/visit/locpause (location), motion, hr/hrlink (heart rate).",
           {**_HOURS, "source": {"type": "string", "enum": ["ios", "safari"], "description": "Default ios."},
            "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds."},
            "limit": {"type": "integer", "description": "At most this many, newest kept (default 2000)."}}),
@@ -122,6 +127,9 @@ def call(relay, whoop, name: str, args: dict, state_json, activity_mod, labeler=
         return _phone_lines(relay, args, {"loc", "visit", "locpause"})
     if name == "get_motion":
         return _phone_lines(relay, args, {"motion"})
+    if name == "get_heart_rate":
+        every = float(args["every"]) if args.get("every") not in (None, "") else 60
+        return heart.heart_rate(relay.store, _since(args), every)
     if name == "get_whoop":
         if whoop is None:
             raise ValueError("WHOOP isn't set up on the relay yet (TT_WHOOP_CLIENT_ID/SECRET, then /tt/whoop/connect)")

@@ -34,7 +34,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSLocationWhenInUseUsageDescription: TimeTracker records the places you arrive at and leave, so your day's timeline knows where you were.
         NSLocationAlwaysAndWhenInUseUsageDescription: With Always, TimeTracker records where you go while it's closed, as a GPS track while you move. Lines go only to your own relay.
-        UIBackgroundModes: [location]
+        UIBackgroundModes: [location, bluetooth-central]
+        NSBluetoothAlwaysUsageDescription: TimeTracker reads your heart rate, beat by beat, from WHOOP's heart rate broadcast or another Bluetooth heart rate sensor, for your day's timeline.
         NSMotionUsageDescription: TimeTracker records whether you're still, walking, running, cycling or in a vehicle, for your day's timeline.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

@@ -25,6 +25,7 @@ struct WhoopView: View {
                         if let e = status["error"] as? String { Text(e).font(.caption).foregroundStyle(.red) }
                     }
                 }
+                Section("Heart rate today (this phone)") { HeartTodayChart() }
                 let recs = rows(kind: "recovery")
                 if !recs.isEmpty {
                     Section("Recovery") {
@@ -134,5 +135,51 @@ struct WhoopDayRow: View {
             }
         }
         return out
+    }
+}
+
+/// Today's beat-to-beat heart rate from the phone's own archive, averaged per minute to draw.
+struct HeartTodayChart: View {
+    private struct Point: Identifiable { let date: Date; let bpm: Double; var id: Date { date } }
+    @State private var points: [Point] = []
+    @State private var samples = 0
+
+    var body: some View {
+        Group {
+            if points.isEmpty {
+                Text("No heart rate yet today. Connect it in Data > Setup > Heart rate.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Chart(points) { p in
+                    LineMark(x: .value("Time", p.date), y: .value("bpm", p.bpm))
+                        .foregroundStyle(.red)
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .frame(height: 160)
+                Text("\(samples) samples").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task { load() }
+    }
+
+    private func load() {
+        var byMinute: [Date: (sum: Double, n: Int)] = [:]
+        var count = 0
+        for raw in TTArchive.lines(day: TTArchive.dayKey(Date())) where raw.contains("|kind=hr|") {
+            guard let line = PhoneLine(raw), let start = line.date,
+                  let bpms = line["bpm"]?.split(separator: ",") else { continue }
+            let offsets = (line["t"] ?? "").split(separator: ",", omittingEmptySubsequences: false)
+            for (i, b) in bpms.enumerated() {
+                guard let bpm = Double(b) else { continue }
+                let dt = i < offsets.count ? (Double(offsets[i]) ?? 0) / 10 : Double(i)
+                let at = start.addingTimeInterval(dt)
+                let minute = Date(timeIntervalSince1970: (at.timeIntervalSince1970 / 60).rounded(.down) * 60)
+                byMinute[minute, default: (0, 0)].sum += bpm
+                byMinute[minute, default: (0, 0)].n += 1
+                count += 1
+            }
+        }
+        points = byMinute.map { Point(date: $0.key, bpm: $0.value.sum / Double($0.value.n)) }.sorted { $0.date < $1.date }
+        samples = count
     }
 }
