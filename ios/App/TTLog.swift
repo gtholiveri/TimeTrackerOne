@@ -25,9 +25,19 @@ enum TTSettings {
 
     /// The relay ingest URL with its key, as TT Sync used it:
     /// https://<relay>/tt/ingest?key=<TT_INGEST_KEY>
+    /// Set on the phone (Setup tab or a shortcut) wins; otherwise the one
+    /// baked into the build (TT_RELAY_URL), so a fresh install needs no setup.
     static var relayURL: String {
-        get { defaults.string(forKey: "relayURL") ?? "" }
+        get {
+            let set = defaults.string(forKey: "relayURL") ?? ""
+            return set.isEmpty ? bundledRelayURL : set
+        }
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "relayURL") }
+    }
+
+    static var bundledRelayURL: String {
+        (Bundle.main.object(forInfoDictionaryKey: "TTRelayURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The device name the relay knows this phone by. Shortcuts' "Device Name"

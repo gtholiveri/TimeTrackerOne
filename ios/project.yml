@@ -14,6 +14,11 @@ settings:
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
+    # The relay ingest URL with the key (https://<relay>/tt/ingest?key=...),
+    # baked into both bundles so nothing on the phone asks for it. Empty here
+    # (the repo is public); nomac-build.sh passes the real one from
+    # ~/drive/tt-build.env on the NoMac drive.
+    TT_RELAY_URL: ""
 
 targets:
   TimeTracker:
@@ -26,6 +31,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: TimeTracker
+        TTRelayURL: $(TT_RELAY_URL)
         # XcodeGen writes 1.0 (1) unless told; TestFlight needs a new build number each upload.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -64,6 +70,7 @@ targets:
       path: SafariExtension/Info.plist
       properties:
         CFBundleDisplayName: TT Safari
+        TTRelayURL: $(TT_RELAY_URL)
         # XcodeGen writes 1.0 (1) unless told; TestFlight needs a new build number each upload.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

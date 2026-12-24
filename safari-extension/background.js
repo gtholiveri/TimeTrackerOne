@@ -1,7 +1,8 @@
 // Collects records from content.js and uploads them to the relay's /tt/safari
 // endpoint in batches. Anything that fails to upload stays queued in
 // storage.local and goes with the next batch (retried every minute).
-// The relay URL and key are set in the popup (popup.html).
+// The relay URL and key come built into the app (the native handler answers
+// {type: "settings"}); the popup can override them but never has to.
 
 // Every read-modify-write of the queue runs on this one chain, so records
 // arriving during an upload aren't lost.
@@ -13,8 +14,26 @@ function serial(fn) {
   return chain;
 }
 
+// Fills relay and key from the build when storage has none (fresh install,
+// or the popup was cleared). content.js reads the same storage.
+async function bundled() {
+  try {
+    const r = await browser.runtime.sendNativeMessage("com.gtholiveri.timetracker", { type: "settings" });
+    if (r && r.relay && r.key) return { relay: r.relay, key: r.key };
+  } catch (_) {}
+  return null;
+}
+
 async function settings() {
-  const { relay = "", key = "", dev = "" } = await browser.storage.local.get(["relay", "key", "dev"]);
+  let { relay = "", key = "", dev = "" } = await browser.storage.local.get(["relay", "key", "dev"]);
+  if (!relay || !key) {
+    const b = await bundled();
+    if (b) {
+      relay = relay || b.relay;
+      key = key || b.key;
+      await browser.storage.local.set({ relay, key, preloaded: true });
+    }
+  }
   return { relay: relay.replace(/\/+$/, ""), key, dev };
 }
 
@@ -53,6 +72,9 @@ function flush() {
 browser.runtime.onMessage.addListener((message) => {
   if (message && message.type === "tt") {
     return enqueue(message.rec).then(() => ({ ok: true }));
+  }
+  if (message && message.type === "settings") {
+    return settings();
   }
   if (message && message.type === "flush") {
     return flush().then(() => ({ ok: true }));

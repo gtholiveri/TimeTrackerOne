@@ -10,18 +10,22 @@
   input { width: 100%; box-sizing: border-box; padding: 8px; font-size: 15px; border: 1px solid #8884; border-radius: 8px; }
   button { margin-top: 12px; padding: 8px 14px; font-size: 15px; border-radius: 8px; border: 0; background: #0a84ff; color: #fff; }
   .hint { color: #888; font-size: 13px; margin-top: 4px; }
+  summary { margin-top: 12px; color: #0a84ff; }
+  #summary { font-size: 14px; }
   #status { margin-top: 12px; font-size: 13px; white-space: pre-line; }
 </style>
 </head>
 <body>
-  <label for="relay">Relay</label>
-  <input id="relay" placeholder="https://your-relay.fly.dev" autocapitalize="off" autocorrect="off">
-  <div class="hint">Paste the same URL TT Sync uses (…/tt/ingest?key=…) and the key is filled in for you.</div>
-  <label for="key">Key</label>
-  <input id="key" placeholder="TT_KEY" autocapitalize="off" autocorrect="off">
-  <label for="dev">Device name (optional)</label>
-  <input id="dev" placeholder="leave empty with one iPhone" autocapitalize="off" autocorrect="off">
-  <button id="save">Save</button>
+  <div id="summary"></div>
+  <details id="change">
+    <summary>Change relay</summary>
+    <label for="relay">Relay</label>
+    <input id="relay" placeholder="https://your-relay.fly.dev" autocapitalize="off" autocorrect="off">
+    <div class="hint">Built into the app; only change it to use a different relay. A …/tt/ingest?key=… URL fills in the key.</div>
+    <label for="key">Key</label>
+    <input id="key" placeholder="TT_KEY" autocapitalize="off" autocorrect="off">
+    <button id="save">Save</button>
+  </details>
   <div id="status"></div>
   <script src="popup.js"></script>
 </body>

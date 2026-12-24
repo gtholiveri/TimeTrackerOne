@@ -10,8 +10,11 @@ screen and clips it to the times the phone had Safari in front.
 
 It ships inside the iOS app (`ios/project.yml`; built by
 `.github/workflows/ios-app.yml`). After installing the app, turn it on in
-Settings → Apps → Safari → Extensions → TT Safari (All Websites: Allow), then
-open Safari, tap the extensions button in the address bar → TT Safari, and
-paste the same relay URL TT Sync uses.
+Settings → Apps → Safari → Extensions → TT Safari (All Websites: Allow). That's
+all: the relay and key are baked into the build (`TT_RELAY_URL`, see
+`ios/README.md`) and the background script gets them from the native handler
+(`sendNativeMessage` `{type: "settings"}`). No device name is needed either; the
+relay files unnamed Safari records under the phone. The popup shows where it
+sends and can override the relay.
 
 Files here are copied flat into the extension bundle; this README is excluded.

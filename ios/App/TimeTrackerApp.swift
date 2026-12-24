@@ -118,7 +118,7 @@ struct StatusView: View {
                     Text("Turn on Heart Rate Broadcast in the WHOOP app (Device settings), then tap Connect. Every beat's bpm and RR interval is kept on the phone and uploaded like everything else. It reconnects by itself; only force-quitting TimeTracker stops it.")
                 }
                 Section("Safari") {
-                    Text("Settings → Apps → Safari → Extensions → TT Safari → on, All Websites: Allow. Then in Safari tap the extensions button → TT Safari and paste your relay URL.")
+                    Text("Settings → Apps → Safari → Extensions → TT Safari → on, All Websites: Allow. The relay and key are built in, so there is nothing to type.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Text("Lock canary (test T12): \(ProtectedCanary.readable() ? "ready" : "missing")")
                         .font(.footnote).foregroundStyle(.secondary)

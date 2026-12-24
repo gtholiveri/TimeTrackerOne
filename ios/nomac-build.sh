@@ -15,6 +15,16 @@ export_options=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 build_number=$3
 
 cd "$(dirname "$0")"
+# The relay URL with the key, baked into the app and TT Safari (never in the
+# repo): TT_RELAY_URL=https://<relay>/tt/ingest?key=... in ~/drive/tt-build.env.
+if [ -z "${TT_RELAY_URL:-}" ] && [ -f "$HOME/drive/tt-build.env" ]; then
+  # shellcheck disable=SC1091
+  . "$HOME/drive/tt-build.env"
+fi
+if [ -z "${TT_RELAY_URL:-}" ]; then
+  echo "TT_RELAY_URL is not set (put it in ~/drive/tt-build.env): the build would ask for the relay on the phone" >&2
+  exit 1
+fi
 command -v xcodegen >/dev/null || brew install xcodegen
 xcodegen generate
 
@@ -25,6 +35,7 @@ xcodebuild archive \
   -archivePath build/TimeTracker.xcarchive \
   -xcconfig "$xcconfig" \
   CURRENT_PROJECT_VERSION="$build_number" \
+  TT_RELAY_URL="$TT_RELAY_URL" \
   | tail -n 30
 
 xcodebuild -exportArchive \

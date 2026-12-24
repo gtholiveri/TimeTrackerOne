@@ -67,7 +67,16 @@ a release that matters. The build number comes from nomac each time.
 
 Open TimeTracker once while unlocked (creates the T12 canary file), then
 Settings → Apps → Safari → Extensions → **TT Safari** → on, **All Websites:
-Allow**. In Safari, tap the extensions button → TT Safari, paste the relay URL
-TT Sync uses (`https://<relay>/tt/ingest?key=...`) and Save.
+Allow**. Nothing to type: the app and TT Safari carry the relay URL and key
+from the build.
+
+## The relay URL and key (baked in at build time)
+
+`nomac-build.sh` passes `TT_RELAY_URL` (`https://<relay>/tt/ingest?key=...`)
+to xcodebuild; it lands in both Info.plists as `TTRelayURL`. It comes from
+`~/drive/tt-build.env` on the NoMac drive (one line,
+`TT_RELAY_URL='...'`), never from the repo, which is public. The build stops
+if it's missing. To refill it, write that file from the sealed secrets on
+mag-server (`TT_RELAY_URL` + `TT_KEY` in /run/secrets/gabe.env).
 
 TestFlight builds expire after 90 days; shipping a new build renews it.
