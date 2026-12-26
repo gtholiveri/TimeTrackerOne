@@ -61,7 +61,7 @@ struct FusedDayView: View {
                 DetailRow("Moving", "figure.walk", data.moving > 0 ? TTTime.duration(data.moving) : nil)
             }
             NavigationLink { BodyDayView(day: day, whoop: data.whoop) } label: {
-                DetailRow("Heart rate, sleep, recovery", "heart", data.recovery.map { "recovery \(Int($0))%" })
+                DetailRow("Heart and sleep", "heart", data.recovery.map { "recovery \(Int($0))%" })
             }
         }
     }
@@ -258,7 +258,7 @@ struct BarList: View {
         VStack(spacing: 8) {
             ForEach(items) { item in
                 HStack(spacing: 8) {
-                    Text(item.name.isEmpty ? "?" : item.name)
+                    Text(item.name.isEmpty ? "?" : item.name.replacingOccurrences(of: ".exe", with: ""))
                         .font(.subheadline).lineLimit(1).truncationMode(.middle)
                         .frame(width: 112, alignment: .leading)
                     GeometryReader { g in
@@ -662,7 +662,7 @@ private struct LanesChart: View {
             .chartYAxis(.hidden)
             .chartPlotStyle { $0.frame(height: CGFloat(lanes.count) * Self.laneHeight) }
             .chartXAxis {
-                AxisMarks(values: .stride(by: .hour, count: 3)) { _ in
+                AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
                     AxisGridLine()
                     AxisValueLabel(format: .dateTime.hour())
                 }
