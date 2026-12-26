@@ -213,6 +213,19 @@ each upload, and every 20 s:
 - **An unlocked phone left in one app** with no laptop use and no sleep keeps
   counting for up to 90 minutes.
 
+Tests still needed (2026-12-26):
+
+- **Lock-time closes:** install build 20261202.0145 from TestFlight, lock the
+  phone in an app for 30 s, unlock. A close with `lk=1` means the 1206 build
+  is the cause; none means iOS or the automations. Also check the iOS version
+  history around 2026-12-09 and the "Is Closed" automation's steps.
+- **Lock line lag and misses:** run a hand-started TT Watch for an hour beside
+  the lock lines and compare against its Is Locked reads.
+- **Missed locks vs a phone left unlocked:** check the Auto-Lock setting; with a
+  short one, an hour "unlocked" with nothing logged is a missed lock.
+- **False silence cuts:** after a week live, check each cut against TT Safari
+  page beats inside it.
+
 - **Home Screen vs. locked** is a guess whenever the watcher has no data for
   that moment (see step 3).
 - **The watcher isn't always running.** iOS eventually stops it, and how to
