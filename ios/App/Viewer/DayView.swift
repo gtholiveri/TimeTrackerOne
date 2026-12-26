@@ -246,6 +246,14 @@ struct Compare: View {
     }
 }
 
+extension View {
+    /// The y axis's names to the left of the plot, centred on their bars, not
+    /// drawn over them.
+    func namesOutside() -> some View {
+        chartYAxis { AxisMarks(position: .leading) { _ in AxisValueLabel() } }
+    }
+}
+
 /// "↑ 40m": an arrow and an amount, small. (A Label here lays out as its own row.)
 struct Delta: View {
     let text: String
@@ -294,6 +302,7 @@ private struct WhereItWentSection: View {
                         }
                 }
                 .chartXAxis(.hidden)
+                .namesOutside()
                 .frame(height: CGFloat(top.count) * 30 + 10)
             }
         }
@@ -634,6 +643,7 @@ private struct LanesChart: View {
             }
             .chartXScale(domain: data.dayStart...data.dayEnd)
             .chartYScale(domain: lanes)
+            .namesOutside()
             .chartXAxis {
                 AxisMarks(values: .stride(by: .hour, count: 3)) { _ in
                     AxisGridLine()

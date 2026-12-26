@@ -244,6 +244,7 @@ struct MotionView: View {
                         BarMark(x: .value("Hours", v / 3600), y: .value("Activity", k.capitalized))
                     }
                     .chartXAxisLabel("hours")
+                    .namesOutside()
                     .frame(height: CGFloat(totals.count) * 32 + 30)
                 }
             }

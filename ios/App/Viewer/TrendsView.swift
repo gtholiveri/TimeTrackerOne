@@ -228,6 +228,7 @@ private struct TopCategories: View {
                             }
                     }
                     .chartXAxis(.hidden)
+                    .namesOutside()
                     .frame(height: CGFloat(top.count) * 30 + 10)
                 }
             }
