@@ -183,7 +183,8 @@ private struct DailyChart: View {
                 .foregroundStyle(by: .value("Split", p.rating))
         }
         .chartForegroundStyleScale(domain: split.legend.map(\.label), range: split.legend.map(\.color))
-        .chartLegend(.hidden)
+        .chartLegend(position: .bottom, alignment: .leading)
+        .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel("\(v.as(Int.self) ?? 0) h") } }
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: days.count > 7 ? 2 : 1)) { _ in
                 AxisValueLabel(format: .dateTime.weekday(.narrow))
@@ -200,7 +201,7 @@ private struct DailyChart: View {
                     }
             }
         }
-        .frame(height: 180)
+        .frame(height: 200)
     }
 }
 

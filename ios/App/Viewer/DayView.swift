@@ -166,6 +166,8 @@ private struct VerdictSection: View {
                         Text("on screens").foregroundStyle(.secondary)
                     }
                     SplitBar(parts: parts, total: s.attention_seconds)
+                    // The legend, unless the rows below already name each part.
+                    if split.rated || data.baseline.isEmpty {
                     HStack(spacing: 14) {
                         ForEach(parts.filter { $0.seconds >= 60 }) { p in
                             HStack(spacing: 4) {
@@ -175,6 +177,7 @@ private struct VerdictSection: View {
                         }
                     }
                     .font(.caption.monospacedDigit())
+                    }
                 }
                 .padding(.vertical, 4)
                 ForEach(split.compared, id: \.key) { c in

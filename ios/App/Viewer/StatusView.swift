@@ -64,7 +64,7 @@ struct StatusView: View {
                         SetupRow("Heart rate", "heart", ok: TTHeart.shared.enabled)
                     }
                     NavigationLink { BlockSetupView() } label: {
-                        SetupRow("Screen Time and deciders", "hand.raised", ok: engine.authorization == "approved")
+                        SetupRow("Screen Time", "hand.raised", ok: engine.authorization == "approved")
                     }
                     NavigationLink { SafariSetupView() } label: { Label("TT Safari", systemImage: "safari") }
                     NavigationLink { WatchSetupView() } label: {
@@ -142,7 +142,7 @@ private struct SetupRow: View {
     var body: some View {
         LabeledContent {
             if let ok {
-                Text(ok ? "On" : "Needs setup").foregroundStyle(ok ? Color.secondary : Color.orange)
+                Text(ok ? "On" : "Set up").foregroundStyle(ok ? Color.secondary : Color.orange)
             }
         } label: {
             Label(title, systemImage: icon)
