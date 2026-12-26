@@ -79,9 +79,8 @@ struct TrendsView: View {
                 HStack(spacing: 6) {
                     Text("\(Int(v.rounded()))").monospacedDigit()
                     if let b, abs(v - b) >= 1 {
-                        Label("\(Int(abs(v - b).rounded()))", systemImage: v > b ? "arrow.up" : "arrow.down")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(upIsGood.map { (v > b) == $0 ? Color.green : Color.red } ?? .secondary)
+                        Delta(text: "\(Int(abs(v - b).rounded()))", up: v > b,
+                              tint: upIsGood.map { (v > b) == $0 ? Color.green : Color.red } ?? .secondary)
                     }
                 }
             }

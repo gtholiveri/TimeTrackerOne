@@ -237,14 +237,27 @@ struct Compare: View {
                 Text(TTTime.duration(value)).monospacedDigit()
                 if abs(d) >= 300 {
                     let tint: Color = upIsGood.map { (d > 0) == $0 ? .green : .red } ?? .secondary
-                    Label(TTTime.duration(abs(d)), systemImage: d > 0 ? "arrow.up" : "arrow.down")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(tint)
+                    Delta(text: TTTime.duration(abs(d)), up: d > 0, tint: tint)
                 } else {
                     Text("as usual").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+}
+
+/// "↑ 40m": an arrow and an amount, small. (A Label here lays out as its own row.)
+struct Delta: View {
+    let text: String
+    let up: Bool
+    let tint: Color
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: up ? "arrow.up" : "arrow.down")
+            Text(text)
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(tint)
     }
 }
 
