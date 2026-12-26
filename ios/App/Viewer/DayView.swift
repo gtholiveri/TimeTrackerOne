@@ -737,13 +737,18 @@ private struct StorySection: View {
     let day: String
     @Binding var stories: [DayStory]
     @State private var shown = 0
+    @State private var expanded = false
     @State private var writing = false
     @State private var error: String?
 
     var body: some View {
         Section {
             if let s = stories.indices.contains(shown) ? stories[shown] : nil {
-                StoryText(text: s.text)
+                let short = Self.firstPart(s.text)
+                StoryText(text: expanded ? s.text : short)
+                if short != s.text {
+                    Button(expanded ? "Show less" : "Read the whole story") { expanded.toggle() }
+                }
                 Text("Written \(TTTime.clock(TTTime.parse(s.created))) (\(s.slot))")
                     .font(.caption2).foregroundStyle(.secondary)
                 if stories.count > 1 {
@@ -762,7 +767,22 @@ private struct StorySection: View {
         } header: {
             Text("The story of the day")
         }
-        .onChange(of: day) { shown = 0 }
+        .onChange(of: day) { shown = 0; expanded = false }
+    }
+
+    /// The story up to its second heading: the opening section, so the day's
+    /// numbers and lanes stay near the top.
+    static func firstPart(_ text: String) -> String {
+        var out: [Substring] = []
+        var headings = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+                headings += 1
+                if headings == 2 || (headings == 1 && out.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { break }
+            }
+            out.append(line)
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func write() async {
