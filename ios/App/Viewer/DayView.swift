@@ -250,7 +250,7 @@ extension View {
     /// The y axis's names to the left of the plot, centred on their bars, not
     /// drawn over them.
     func namesOutside() -> some View {
-        chartYAxis { AxisMarks(position: .leading) { _ in AxisValueLabel() } }
+        chartYAxis { AxisMarks(position: .leading) { _ in AxisValueLabel(centered: true, anchor: .trailing) } }
     }
 }
 
