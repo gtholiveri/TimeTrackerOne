@@ -24,12 +24,17 @@ Home Screen from the Lock Screen. fuse():
    line (the server always hears about an app opening before the watcher's
    line for it arrives);
 4. extends the newest state to `now` as provisional. It gets corrected when
-   more data arrives.
+   more data arrives;
+5. lets the app's own lock lines (kind=lockstate) win: a locked stretch they
+   prove replaces whatever 1-4 said (since 2026-12-10 locking logs no close);
+6. stops claiming an app the phone has gone silent in: after QUIET_AWAY while
+   the laptop was in use or Gabe was asleep (`away`), after QUIET_MAX otherwise.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta
 
 TICK = 2.5          # watcher poll period, a little over the ~2.3 s measured
@@ -39,9 +44,13 @@ HOME_MAX = 20       # close, then the next open within this many seconds: Home S
 LOCK_INFER = 6      # a close with nothing after it, older than this: locked (see automation_timeline)
 PROVISIONAL_MAX = timedelta(hours=3)          # longest an app or Home Screen state is assumed to last
 PROVISIONAL_LOCKED_MAX = timedelta(hours=24)  # same, for locked
+LOCK_CLOSE = 15     # a close this many seconds before a lockstate lk=1 line was that lock (the app can hear it late)
+QUIET_AWAY = 600    # no phone line for this long while away (laptop in use, asleep): the phone was put down
+QUIET_MAX = 5400    # no phone line at all for this long: stop claiming the app (90 min)
 
 WATCHER_KINDS = {"start", "change", "beat", "end", "poll"}
 AUTOMATION_KINDS = {"open", "close"}
+LOCK_KINDS = {"lockstate"}  # the app's own lock-state lines (SpringBoard's lock notification), lk=1/0
 
 
 @dataclass(frozen=True)
@@ -53,6 +62,7 @@ class Record:
     cur: str | None = None      # Get Current App: app name, "" on the Home Screen
     input: str | None = None    # what the automation passed in
     run: str | None = None
+    lk: str | None = None       # SpringBoard lock state: "1" locked, "0" unlocked (lockstate lines, and open/close since 2026-11-30)
 
     @property
     def watcher(self) -> bool:
@@ -162,14 +172,15 @@ def snap_to_automations(segs: list[Interval], events: list[Record]) -> list[Inte
     if not segs or not events:
         return segs
     segs = list(segs)
+    times = [e.ts for e in events]  # events are in time order
     for k in range(1, len(segs)):
         prev, nxt = segs[k - 1], segs[k]
         if prev.end != nxt.start:
             continue  # a gap, not a transition
         t = nxt.start
-        window = [e for e in events
-                  if t - timedelta(seconds=SNAP) <= e.ts <= t + timedelta(seconds=0.5)
-                  and prev.start < e.ts]
+        lo = bisect_left(times, t - timedelta(seconds=SNAP))
+        hi = bisect_right(times, t + timedelta(seconds=0.5))
+        window = [e for e in events[lo:hi] if prev.start < e.ts]
         if not window:
             continue
         pick = None
@@ -196,7 +207,12 @@ def close_open_segment(segs: list[Interval], events: list[Record], now: datetime
         return segs
     last = segs[-1]
     nxt = next((e for e in transitions(events) if e.ts > last.end), None)
-    if nxt is not None:
+    if nxt is not None and (nxt.ts - last.end).total_seconds() > SILENCE:
+        # The watcher died (iOS kills it) and nothing was heard for longer than a
+        # heartbeat gap: its last state ends one tick after its last line, as for any
+        # other gap. Before 2026-12-26 it ran on to the next event, up to 9 hours.
+        closed = replace(last, end=last.end + timedelta(seconds=TICK), confidence="tick")
+    elif nxt is not None:
         closed = replace(last, end=nxt.ts, confidence="tick")
     else:
         closed = replace(last, end=min(now, last.start + cap(last.state)), confidence="provisional")
@@ -253,21 +269,27 @@ def automation_timeline(events: list[Record], now: datetime) -> list[Interval]:
 
 def subtract(intervals: list[Interval], covered: list[tuple[datetime, datetime]]) -> list[Interval]:
     """The parts of `intervals` not inside any `covered` span."""
+    spans: list[list[datetime]] = []
+    for a, b in sorted(covered):
+        if b <= a:
+            continue
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    ends = [b for _, b in spans]
     out = []
     for iv in intervals:
-        pieces = [(iv.start, iv.end)]
-        for a, b in covered:
-            nxt = []
-            for s, e in pieces:
-                if e <= a or s >= b:
-                    nxt.append((s, e))
-                    continue
-                if s < a:
-                    nxt.append((s, a))
-                if e > b:
-                    nxt.append((b, e))
-            pieces = nxt
-        out += [replace(iv, start=s, end=e) for s, e in pieces if e > s]
+        s = iv.start
+        k = bisect_right(ends, s)  # first span that ends after s
+        while k < len(spans) and spans[k][0] < iv.end:
+            a, b = spans[k]
+            if a > s:
+                out.append(replace(iv, start=s, end=a))
+            s = max(s, b)
+            k += 1
+        if iv.end > s:
+            out.append(replace(iv, start=s, end=iv.end))
     return out
 
 
@@ -287,8 +309,111 @@ def merge_adjacent(intervals: list[Interval]) -> list[Interval]:
     return out
 
 
-def fuse(records: list[Record], now: datetime) -> list[Interval]:
-    """One device's records (any order) -> non-overlapping intervals, oldest first."""
+# ---------------------------------------------------------------- lock state and silence
+
+def _unlocks(r: Record) -> bool:
+    """Whether this line shows the phone unlocked at r.ts."""
+    if r.kind == "lockstate":
+        return r.lk == "0"
+    if r.kind in AUTOMATION_KINDS:
+        return r.lk == "0"  # an app event while unlocked; lines from before lk= say nothing
+    if r.kind in ("change", "beat", "poll"):
+        return r.locked == "No"
+    return False
+
+
+def lock_spans(records: list[Record], now: datetime) -> list[Interval]:
+    """Locked stretches the app's own lockstate lines prove.
+
+    Since build 20261206.1556 (2026-12-10) locking the phone no longer logs a
+    close, so the automations can't see a lock at all, while the app writes a
+    kind=lockstate line (lk=1 / lk=0) each time SpringBoard's lock state changes
+    and its process is running. A lock lasts from its lk=1 line until the first
+    line that shows the phone unlocked: lk=0, an open/close with lk=0, or the
+    watcher reading Is Locked = No. A close up to LOCK_CLOSE before the lk=1 line
+    is the lock itself (the app can hear the change a moment late), so the lock
+    starts there. A lock with nothing after it runs to now, as provisional.
+    """
+    out: list[Interval] = []
+    k, n = 0, len(records)
+    while k < n:
+        r = records[k]
+        if not (r.kind == "lockstate" and r.lk == "1"):
+            k += 1
+            continue
+        start = r.ts
+        for p in reversed(records[max(0, k - 8):k]):
+            if (start - p.ts).total_seconds() > LOCK_CLOSE:
+                break
+            if p.kind == "close":
+                start = p.ts
+                break
+        if out and start < out[-1].end:
+            start = out[-1].end
+        j = k + 1
+        while j < n and not _unlocks(records[j]):
+            j += 1
+        if j < n:
+            out.append(Interval(start, records[j].ts, "locked", confidence="lockstate"))
+        else:
+            out.append(Interval(start, min(now, start + PROVISIONAL_LOCKED_MAX), "locked", confidence="provisional"))
+        k = j
+    return [i for i in out if i.seconds > 0]
+
+
+def quiet_cuts(intervals: list[Interval], records: list[Record], away: list[tuple[datetime, datetime]],
+               now: datetime) -> list[tuple[datetime, datetime]]:
+    """Stretches inside app and Home Screen intervals that the phone's silence
+    and other evidence say weren't spent on the phone.
+
+    While the phone is in use something usually arrives: app switches, lock
+    changes, location, motion. When nothing arrives at all, either one app held
+    the screen (reading, a video) or the phone was put down and none of its
+    lock signals got through (the app wasn't running). Two rules:
+    - Silent for more than QUIET_AWAY while the laptop was in use or WHOOP says
+      asleep (`away`): from QUIET_AWAY after the last line, the overlap with
+      `away` is cut.
+    - Silent for more than QUIET_MAX with no evidence either way: cut from
+      QUIET_MAX after the last line. A real 90-minute read of one app with no
+      line at all is rare; the longest plausible ones seen were 76 minutes.
+    """
+    times = sorted(r.ts for r in records)
+    merged: list[list[datetime]] = []
+    for s, e in sorted(away):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    starts = [m[0] for m in merged]
+    cuts: list[tuple[datetime, datetime]] = []
+    for iv in intervals:
+        if iv.state not in ("app", "home"):
+            continue
+        a = bisect_right(times, iv.start)
+        b = bisect_left(times, iv.end, lo=a)
+        last = times[a - 1] if a else iv.start
+        pts = times[a:b] + [min(iv.end, now)]
+        for nxt in pts:
+            lo, hi = max(last, iv.start), nxt
+            if (hi - lo).total_seconds() > QUIET_AWAY:
+                from_ = lo + timedelta(seconds=QUIET_AWAY)
+                k = max(0, bisect_right(starts, from_) - 1)
+                while k < len(merged) and merged[k][0] < hi:
+                    s, e = merged[k]
+                    if e > from_:
+                        cuts.append((max(from_, s), min(hi, e)))
+                    k += 1
+            if (hi - lo).total_seconds() > QUIET_MAX:
+                cuts.append((lo + timedelta(seconds=QUIET_MAX), hi))
+            last = nxt
+    return [(s, e) for s, e in cuts if e > s]
+
+
+def fuse(records: list[Record], now: datetime, away: list[tuple[datetime, datetime]] | None = None) -> list[Interval]:
+    """One device's records (any order) -> non-overlapping intervals, oldest first.
+
+    `away`: spans when Gabe was provably elsewhere (laptop in use, asleep), used
+    only to end app intervals the phone has gone silent in (quiet_cuts)."""
     records = sorted(records, key=lambda r: r.ts)
     events = [r for r in records if r.kind in AUTOMATION_KINDS]
     segs = watcher_segments(records)
@@ -296,4 +421,10 @@ def fuse(records: list[Record], now: datetime) -> list[Interval]:
     segs = close_open_segment(segs, events, now)
     covered = [(s.start, s.end) for s in segs]
     fill = subtract(automation_timeline(events, now), covered)
-    return merge_adjacent(segs + fill)
+    base = merge_adjacent(segs + fill)
+    # The lock lines win over everything above: an app can't be in front of a locked phone.
+    locks = lock_spans(records, now)
+    base = subtract(base, [(i.start, i.end) for i in locks])
+    # Silence: what isn't proven, isn't claimed.
+    base = subtract(base, quiet_cuts([i for i in base if i.state != "locked"], records, away or [], now))
+    return merge_adjacent(locks + base)

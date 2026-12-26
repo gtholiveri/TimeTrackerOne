@@ -255,12 +255,14 @@ written), and the dashboard.
   (`ios/App/TTWatchGuard.swift`, `shortcuts/README.md`). TT Watch is optional
   and started by hand. What it added, the lock state between app switches,
   now comes from `lk=` on every open/close line and the app's own
-  `kind=lockstate` lines (not used by fusion yet). Open: whether a
+  `kind=lockstate` lines (used by fusion since 2026-12-26, docs/fusion.md step 5). Open: whether a
   hand-started TT Watch still lives for hours on this iOS.
 - **Offline** is handled by the app's queue since 2026-11-21 (not yet
   proven on the phone).
-- **Location, motion and WHOOP in fusion.** Stored raw; not used by
-  fusion.py or the dashboard yet.
+- **Location, motion and WHOOP in fusion.** Only as evidence of silence and
+  absence (docs/fusion.md step 6): any phone line counts as the phone being
+  alive, and WHOOP sleeps and a laptop's not-afk time end app stretches the
+  phone went silent in. Not used otherwise.
 - **Home Screen vs. locked** is a guess wherever the watcher has no data.
 - **iPad.** iCloud Drive > Shortcuts is shared across devices on one Apple ID,
   so an iPad would need its own file names.

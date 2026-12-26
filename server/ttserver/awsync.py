@@ -116,6 +116,10 @@ class AW:
         for k in range(0, len(events), 1000):  # keeps each request well under the relay's body limit
             self._req("POST", f"/buckets/{urllib.parse.quote(bucket_id)}/events", events[k:k + 1000])
 
+    def export_bucket(self, bucket_id: str) -> dict:
+        """The bucket with all its events, in the form POST /api/0/import takes back."""
+        return self._req("GET", f"/buckets/{urllib.parse.quote(bucket_id)}/export")
+
     def delete_bucket(self, bucket_id: str) -> None:
         self._req("DELETE", f"/buckets/{urllib.parse.quote(bucket_id)}?force=1")
 

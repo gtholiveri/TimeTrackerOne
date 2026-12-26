@@ -110,7 +110,50 @@ Separately, build a timeline from the automation events alone:
   the stretch after the watcher's newest line.
 - Back-to-back pieces with the same state are merged.
 
-### 5. The live tail
+### 5. The app's lock lines win
+
+Since build 20261206.1556 (first line 2026-12-10), locking the phone no longer
+logs a close: 3 closes with `lk=1` in two weeks, against 14 to 93 a day before.
+So the automations can't see a lock at all, and steps 3 and 4 kept the app in
+front running through every locked stretch. Measured on 2026-12-24, 69% of the
+phone app time since 12-10 (119 of 171 h) fell inside locked stretches.
+
+The TimeTracker app writes its own lock lines: `LockState.watch()` subscribes
+to SpringBoard's `com.apple.springboard.lockstate` notification and writes a
+`kind=lockstate` line with `lk=1` (locked) or `lk=0` each time it changes, while
+the app's process runs (an automation calling its action starts it; the
+location track keeps it alive in the background). A suspended app hears the
+change when it next runs, so a lockstate line can come a little late.
+
+- A lock lasts from its `lk=1` line to the first line that shows the phone
+  unlocked: `lk=0`, an open or close with `lk=0`, or the watcher reading Is
+  Locked = No. A close up to 15 s (`LOCK_CLOSE`) before the `lk=1` line is the
+  lock itself, so the lock starts there.
+- The lock replaces whatever steps 1 to 4 said for that stretch.
+- The close+open of the same app right after an unlock is then just the
+  unlock: the app resumes after the locked stretch, as it did on the phone.
+- A lock with nothing after it runs to now, provisional (24 h cap).
+
+### 6. Silence ends a claim
+
+When the phone logs nothing at all (no app event, lock line, location or
+motion), either one app held the screen or the phone was put down and none of
+its lock signals got through (the app wasn't running). So:
+
+- No line for more than 10 min (`QUIET_AWAY`) while Gabe was provably
+  elsewhere (a laptop's not-afk time in ActivityWatch, or a WHOOP sleep): from
+  10 min after the last line, the overlap is not claimed.
+- No line for more than 90 min (`QUIET_MAX`) with no evidence either way: not
+  claimed from 90 min after the last line. The longest plausible single-app
+  stretches seen with no line were 76 min.
+
+What isn't claimed is left as a gap (no event), not called locked.
+
+A TT Watch that died (iOS kills automation-started ones at about 4 min) ends
+one tick after its last line when nothing follows within `SILENCE`, instead of
+running on to the next automation event (up to 9 hours before 2026-12-26).
+
+### 7. The live tail
 
 The newest state is extended to the present and marked `provisional`. It's a
 best guess, replaced as soon as more lines arrive. It's capped at 3 hours for
@@ -129,6 +172,7 @@ Every interval carries one, and it's copied into ActivityWatch as
 | `session` | An app's open..close from the automations, the watcher had no data | < 1 s at both ends |
 | `inferred` | Home Screen or locked, guessed from the gap after a close | the label can be wrong; the times are right |
 | `provisional` | Still ongoing, extended to now | until the next sync |
+| `lockstate` | Locked, from the app's own lock lines | the lock can start a moment late if the app was suspended |
 
 ## Safari pages
 
@@ -161,6 +205,13 @@ each upload, and every 20 s:
   Running it twice changes nothing.
 
 ## Known limits
+
+- **Lock-time closes are missing since 2026-12-10** (build 20261206.1556).
+  The app code that writes them didn't change; the cause is on the phone (the
+  automations, iOS, or the new build). The lock lines cover it while the app's
+  process runs; when it doesn't, only silence (step 6) ends the claim.
+- **An unlocked phone left in one app** with no laptop use and no sleep keeps
+  counting for up to 90 minutes.
 
 - **Home Screen vs. locked** is a guess whenever the watcher has no data for
   that moment (see step 3).

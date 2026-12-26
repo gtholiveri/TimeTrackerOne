@@ -91,6 +91,11 @@ from .web import web_segments
 RECONCILE_RECENT = timedelta(hours=6)   # always re-derive at least this much
 CONTEXT = timedelta(hours=24)           # records loaded before the reconcile range
 ACTIVE_DEVICE = timedelta(days=7)       # devices quiet for longer are left alone
+AWAY_REFRESH = 300                      # seconds a fetched laptop/sleep "away" list is reused
+REDERIVE_CHUNK = timedelta(days=3)      # a full re-derive goes through history in pieces this long
+# Bump when fusion changes what it derives from the same lines: on start-up the relay
+# then re-derives every phone's whole history once (after a backup of its buckets).
+FUSION_VERSION = "2026-12-26-lockstate"
 INTERVAL = 20                           # seconds between fusion passes
 MAX_BODY = 8 * 1024 * 1024
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -119,6 +124,37 @@ class Relay:
         self.last_sync: float | None = None
         self.prune_generic = True  # checked at start-up and after each rename
         self.blocking = None       # blocking.Blocking, when TT_BLOCK_DECIDERS is set
+        self.whoop = None          # whoop.Whoop, for sleeps (away evidence)
+        self.backup_dir: str | None = None  # where rederive_all backs up the phone buckets
+        self._away: tuple[float, datetime, datetime, list] | None = None
+
+    def away(self, since: datetime, now: datetime) -> list[tuple[datetime, datetime]]:
+        """When Gabe was provably not on the phone: a laptop's not-afk spans and WHOOP
+        sleeps. fusion.quiet_cuts uses it to end app stretches the phone went silent in."""
+        cached = self._away
+        if (cached and time.time() - cached[0] < AWAY_REFRESH and cached[1] <= since
+                and cached[2] >= now - timedelta(seconds=AWAY_REFRESH)):
+            return cached[3]
+        spans: list[tuple[datetime, datetime]] = []
+        if self.aw is not None:
+            try:
+                for d in activity.discover(self.aw.buckets()):
+                    if d.kind != "desktop" or not d.afk:
+                        continue
+                    for e in self.aw.events(d.afk, since, now):
+                        if e["data"].get("status") == "not-afk":
+                            a = awsync.parse_aw_ts(e["timestamp"])
+                            spans.append((a, a + timedelta(seconds=float(e["duration"]))))
+            except Exception as e:  # no laptop evidence is fine; fusion just keeps more
+                log("away: laptop activity unavailable:", f"{type(e).__name__}: {e}")
+        if self.whoop is not None:
+            for r in self.whoop.records("sleep", since - timedelta(hours=16)):
+                a, b = parse_ts(r.get("start")), parse_ts(r.get("end"))
+                if a and b and not r.get("nap"):
+                    spans.append((a, b))
+        spans.sort()
+        self._away = (time.time(), since, now, spans)
+        return spans
 
     def mark(self, dev: str, earliest: datetime | None) -> None:
         if earliest is None:
@@ -132,11 +168,12 @@ class Relay:
         cutoff = iso_utc(now - ACTIVE_DEVICE)
         return [d for d, newest in self.store.devices("ios") if newest >= cutoff]
 
-    def timeline(self, dev: str, since: datetime, now: datetime, primary: bool):
-        """Fused intervals and Safari pages for one device, from records since `since`."""
-        records = [r for _, d in self.store.lines("ios", since, dev) if (r := to_record(d))]
-        intervals = fuse(records, now)
-        safari = [d for owner, d in self.store.lines("safari", since)
+    def timeline(self, dev: str, since: datetime, now: datetime, primary: bool, until: datetime | None = None):
+        """Fused intervals and Safari pages for one device, from records since `since`
+        (up to `until`, for a piece of history)."""
+        records = [r for _, d in self.store.lines("ios", since, dev, until) if (r := to_record(d))]
+        intervals = fuse(records, now, self.away(since, now))
+        safari = [d for owner, d in self.store.lines("safari", since, None, until)
                   if owner == dev or (owner is None and primary)]
         return intervals, web_segments(safari, now)
 
@@ -164,6 +201,40 @@ class Relay:
         self.last_sync = time.time()
         return results
 
+    def rederive_all(self, backup_dir: str, now: datetime | None = None) -> None:
+        """Re-derive every phone's whole history in ActivityWatch, once per FUSION_VERSION.
+
+        Only derived data changes: the raw lines in the store are read, never written.
+        Each phone bucket is exported to backup_dir first, so the old events can be
+        put back (POST /api/0/import)."""
+        if self.aw is None or self.store.meta("fusion_version") == FUSION_VERSION:
+            return
+        now = now or datetime.now(timezone.utc)
+        os.makedirs(backup_dir, exist_ok=True)
+        stamp = now.strftime("%Y%m%dT%H%M%SZ")
+        for b, info in self.aw.buckets().items():
+            if info.get("client") == awsync.CLIENT:
+                path = os.path.join(backup_dir, f"{stamp}-{b}.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(self.aw.export_bucket(b), f)
+        log("re-derive: backed up phone buckets to", backup_dir)
+        for i, (dev, _) in enumerate(self.store.devices("ios")):
+            first = self.store.first_ts("ios", dev)
+            if first is None or dev in GENERIC_DEVICES:
+                continue
+            start = first
+            while start < now:
+                end = min(start + REDERIVE_CHUNK, now)
+                # Context before the chunk, so a state that began earlier is known.
+                intervals, pages = self.timeline(dev, start - CONTEXT, end, primary=i == 0, until=end)
+                pages = [p for p in pages if p.end > start]
+                intervals = [iv for iv in intervals if iv.end > start]
+                awsync.sync_device(self.aw, dev, intervals, pages, start, end)
+                start = end
+            log("re-derive:", dev, "from", first.isoformat())
+        self._away = None
+        self.store.set_meta("fusion_version", FUSION_VERSION)
+
     def drop_generic_buckets(self) -> list[str]:
         """Once the phone's real name is known its lines are renamed (adopt_generic) and
         synced under it, so the buckets made earlier under "iPhone" only duplicate them
@@ -181,6 +252,11 @@ class Relay:
         return dropped
 
     def run_forever(self) -> None:
+        if self.backup_dir:
+            try:
+                self.rederive_all(self.backup_dir)
+            except Exception as e:  # keep relaying; the next start tries again
+                log("re-derive failed:", f"{type(e).__name__}: {e}")
         while True:
             self.wake.wait(INTERVAL)
             self.wake.clear()
@@ -678,8 +754,7 @@ def main(argv=None) -> None:
         threading.Thread(target=supervise, args=(os.environ["TT_AW_COMMAND"],), daemon=True).start()
 
     relay = Relay(Store(os.path.join(data, "tt.db")), awsync.AW(aw_url, aw_api_key))
-    threading.Thread(target=relay.run_forever, daemon=True).start()
-    relay.wake.set()
+    relay.backup_dir = os.path.join(data, "backups")
 
     host, port = os.environ.get("TT_HOST", "0.0.0.0"), int(os.environ.get("PORT", os.environ.get("TT_PORT", 8080)))
     ingest_key = os.environ.get("TT_INGEST_KEY") or None
@@ -696,6 +771,9 @@ def main(argv=None) -> None:
         whoop = Whoop(os.path.join(data, "whoop.db"), os.environ["TT_WHOOP_CLIENT_ID"],
                       os.environ["TT_WHOOP_CLIENT_SECRET"], key, log=log)
         threading.Thread(target=whoop.run_forever, daemon=True).start()
+    relay.whoop = whoop
+    threading.Thread(target=relay.run_forever, daemon=True).start()
+    relay.wake.set()
     daystory.start(relay, whoop, labeler, log=log)
     blocking = None
     if os.environ.get("TT_BLOCK_DECIDERS"):

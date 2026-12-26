@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS files (
     updated REAL NOT NULL,
     PRIMARY KEY (dev, name)
 );
+
+-- Small facts about derived state, e.g. which fusion version ActivityWatch was built by.
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -109,10 +115,15 @@ class Store:
             return None
         return real, datetime.fromisoformat(min(stamps))
 
-    def lines(self, source: str, since: datetime, dev: str | None = None) -> list[tuple[str | None, dict]]:
-        """(device, parsed line) for every line of `source` at or after `since`, oldest first."""
+    def lines(self, source: str, since: datetime, dev: str | None = None,
+              until: datetime | None = None) -> list[tuple[str | None, dict]]:
+        """(device, parsed line) for every line of `source` at or after `since` (and at or
+        before `until`, if given), oldest first."""
         q = "SELECT dev, raw FROM lines WHERE source = ? AND ts >= ?"
         args: list = [source, iso_utc(since)]
+        if until is not None:
+            q += " AND ts <= ?"
+            args.append(iso_utc(until))
         if dev is not None:
             q += " AND dev = ?"
             args.append(dev)
@@ -143,6 +154,23 @@ class Store:
             return self.db.execute(
                 "SELECT dev, MAX(ts) FROM lines WHERE source = ? AND dev IS NOT NULL AND ts IS NOT NULL "
                 "GROUP BY dev ORDER BY MAX(ts) DESC", (source,)).fetchall()
+
+    def first_ts(self, source: str, dev: str) -> datetime | None:
+        """The oldest line timestamp of one device."""
+        with self.lock:
+            v = self.db.execute("SELECT MIN(ts) FROM lines WHERE source = ? AND dev = ? AND ts IS NOT NULL",
+                                (source, dev)).fetchone()[0]
+        return datetime.fromisoformat(v) if v else None
+
+    def meta(self, key: str) -> str | None:
+        with self.lock:
+            row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                            "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
 
     def last_received(self, source: str, dev: str | None = None) -> float | None:
         q, args = "SELECT MAX(received) FROM lines WHERE source = ?", [source]

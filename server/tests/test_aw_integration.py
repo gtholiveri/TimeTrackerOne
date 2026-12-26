@@ -168,6 +168,45 @@ class EndToEnd(unittest.TestCase):
         win = self.client.events("aw-watcher-window_Long-Phone", now - timedelta(hours=3), now)
         self.assertEqual([round(e["duration"]) for e in win], [5400])
 
+    def test_rederive_rebuilds_old_history_once_after_a_backup(self):
+        # Ten days ago: Messages, then a lock only the app's lockstate line saw, for 3 hours.
+        dev = "Rederive iPhone"
+        host = awsync.hostname(dev)
+        t0 = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=10)
+        t = lambda s: t0 + timedelta(seconds=s)  # noqa: E731
+        lines = [line(t(0), "open", input="", cur="Messages", lk=0).replace(DEV, dev),
+                 line(t(60), "lockstate", lk=1).replace(DEV, dev),
+                 line(t(3 * 3600), "lockstate", lk=0).replace(DEV, dev),
+                 line(t(3 * 3600 + 2), "close", input="", cur="Gmail", lk=0).replace(DEV, dev),
+                 line(t(3 * 3600 + 2), "open", input="", cur="Gmail", lk=0).replace(DEV, dev),
+                 line(t(3 * 3600 + 120), "close", input="", cur="", lk=0).replace(DEV, dev)]
+        self.relay.store.add_lines(lines, "ios", dev)
+        # What an older fusion left in ActivityWatch: Messages for the whole 3 hours.
+        bucket = f"aw-watcher-window_{host}"
+        self.client.ensure_bucket(bucket, "currentwindow", host)
+        self.client.insert(bucket, [awsync.event(t(0), t(3 * 3600 + 2), {"app": "Messages", "title": ""})])
+        raw_before = self.relay.store.raw("ios", t(-60))
+        backups = os.path.join(self.tmp, "backups")
+
+        self.relay.rederive_all(backups, now=t(4 * 3600))
+        win = self.client.events(bucket, t(-60), t(4 * 3600))
+        apps = sorted((e["timestamp"], e["data"]["app"], round(e["duration"])) for e in win)
+        self.assertEqual([a[1:] for a in apps], [("Messages", 60), ("Gmail", 118)])
+        afk = self.client.events(f"aw-watcher-afk_{host}", t(-60), t(4 * 3600))
+        self.assertIn(("afk", 3 * 3600 - 60), [(e["data"]["status"], round(e["duration"])) for e in afk])
+        # The raw lines are untouched, and the old events are in the backup.
+        self.assertEqual(self.relay.store.raw("ios", t(-60)), raw_before)
+        saved = [f for f in os.listdir(backups) if f.endswith(f"{bucket}.json")]
+        self.assertEqual(len(saved), 1)
+        with open(os.path.join(backups, saved[0]), encoding="utf-8") as f:
+            dump = json.load(f)
+        old = dump["buckets"][bucket]["events"]
+        self.assertTrue(any(round(e["duration"]) == 3 * 3600 + 2 for e in old))
+        # Once per fusion version.
+        self.client.insert(bucket, [awsync.event(t(5000), t(5001), {"app": "Stray", "title": ""})])
+        self.relay.rederive_all(backups, now=t(4 * 3600))
+        self.assertIn("Stray", [e["data"]["app"] for e in self.client.events(bucket, t(-60), t(4 * 3600))])
+
     def test_ingest_key_opens_everything(self):
         body = line(datetime.now(timezone.utc), "open", input="Notes", cur="Notes").replace(
             f"dev={DEV}", "dev=Key Phone").encode()

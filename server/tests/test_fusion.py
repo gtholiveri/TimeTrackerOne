@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ttserver.fusion import LOCK_INFER, Record, fuse  # noqa: E402
+from ttserver.fusion import LOCK_INFER, QUIET_AWAY, QUIET_MAX, SILENCE, TICK, Record, fuse  # noqa: E402
 
 T0 = datetime(2026, 10, 21, 10, 0, 0, tzinfo=timezone(timedelta(hours=-7)))
 
@@ -27,6 +27,21 @@ def opened(s, app):
 
 def closed(s, app):
     return Record(t(s), "close", input=app, cur=app)
+
+
+def ls(s, lk):
+    """The app's own lock-state line: lk=1 locked, 0 unlocked."""
+    return Record(t(s), "lockstate", lk=str(lk))
+
+
+def ev(s, kind, cur, lk="0"):
+    """An open/close as build 20261206.1556 sends it: no input, Get Current App, lk=."""
+    return Record(t(s), kind, input="", cur=cur, lk=lk)
+
+
+def ping(s, kind="loc"):
+    """Any other phone line (location, motion): it says the phone is alive, nothing more."""
+    return Record(t(s), kind)
 
 
 def phone_close(s, cur):
@@ -127,9 +142,10 @@ class LiveTail(unittest.TestCase):
         self.assertEqual(later[-1].confidence, "provisional")
 
     def test_provisional_is_capped(self):
+        # With no line at all after it, silence ends the claim first (QUIET_MAX).
         recs = [w(0, "No", "Safari")]
         out = fuse(recs, t(10 * 3600))
-        self.assertEqual(simple(out), [(0, 3 * 3600, "Safari")])
+        self.assertEqual(simple(out), [(0, QUIET_MAX, "Safari")])
 
 
 class AutomationsOnly(unittest.TestCase):
@@ -201,3 +217,74 @@ class Invariants(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LockLines(unittest.TestCase):
+    """Since 2026-12-10 locking logs no close; only the app's lockstate lines see it."""
+
+    def test_lock_ends_the_app_and_unlock_pair_resumes_it(self):
+        # Messages opened, phone locked (no close), unlocked 2 h later back into Messages:
+        # the close+open pair at the unlock is the unlock, not a switch.
+        recs = [ev(0, "close", "Messages"), ev(0, "open", "Messages"), ls(2, 0),
+                ls(60, 1), ping(1800), ping(3600),
+                ls(7200, 0), ev(7202, "close", "Messages"), ev(7202, "open", "Messages"),
+                ev(7300, "close", "Gmail"), ev(7300, "open", "Gmail")]
+        out = fuse(recs, t(7400))
+        self.assertEqual(simple(out), [(0, 60, "Messages"), (60, 7200, "locked"), (7200, 7300, "Messages"),
+                                       (7300, 7400, "Gmail")])
+        self.assertEqual(out[1].confidence, "lockstate")
+
+    def test_close_just_before_lock_line_starts_the_lock(self):
+        recs = [ev(0, "open", "Safari"), ev(100, "close", "Safari"), ls(104, 1), ls(500, 0),
+                ev(501, "open", "Mail")]
+        self.assertEqual(simple(fuse(recs, t(600))), [(0, 100, "Safari"), (100, 501, "locked"), (501, 600, "Mail")])
+
+    def test_unlock_seen_by_an_event_when_no_lk0_line(self):
+        # The app was suspended at the unlock: the next open (lk=0) ends the lock.
+        recs = [ev(0, "open", "Safari"), ls(50, 1), ev(900, "close", "Safari"), ev(900, "open", "Safari")]
+        self.assertEqual(simple(fuse(recs, t(1000))), [(0, 50, "Safari"), (50, 900, "locked"), (900, 1000, "Safari")])
+
+    def test_lock_with_nothing_after_is_provisional(self):
+        recs = [ev(0, "open", "Messages"), ls(30, 1)]
+        out = fuse(recs, t(4000))
+        self.assertEqual(simple(out), [(0, 30, "Messages"), (30, 4000, "locked")])
+        self.assertEqual(out[-1].confidence, "provisional")
+
+    def test_watcher_unlocked_beats_lock(self):
+        recs = [w(0, "No", "Safari"), ls(10, 1), w(40, "No", "Safari"), w(300, "No", "Mail")]
+        self.assertEqual(simple(fuse(recs, t(310))), [(0, 10, "Safari"), (10, 40, "locked"), (40, 300, "Safari"),
+                                                      (300, 310, "Mail")])
+
+
+class DeadWatcher(unittest.TestCase):
+    def test_last_state_ends_one_tick_after_its_last_line(self):
+        # An automation-started TT Watch killed by iOS after 4 minutes, then nothing
+        # from the automations for 9 hours: its "Messages" doesn't run on to morning.
+        recs = [Record(t(0), "start", run="1"), w(1, "No", "Messages"), w(30, "Yes", "Messages"),
+                w(240, "No", "Messages"), closed(9 * 3600, "Messages")]
+        out = simple(fuse(recs, t(9 * 3600 + 60)))
+        self.assertEqual(out[2], (240, 240 + TICK, "Messages"))
+        self.assertTrue(all(e - s < SILENCE for s, e, what in out if what == "Messages"))
+
+
+class Silence(unittest.TestCase):
+    def test_long_read_with_no_lines_survives(self):
+        # 76 minutes in one app with nothing logged and no evidence elsewhere: kept.
+        recs = [ev(0, "open", "Claude"), ev(76 * 60, "close", "Voicenotes"), ev(76 * 60, "open", "Voicenotes")]
+        self.assertEqual(simple(fuse(recs, t(77 * 60)))[0], (0, 76 * 60, "Claude"))
+
+    def test_silent_past_quiet_max_is_dropped(self):
+        recs = [ev(0, "open", "PURE"), ev(147 * 60, "open", "Messages")]
+        self.assertEqual(simple(fuse(recs, t(148 * 60))), [(0, QUIET_MAX, "PURE"), (147 * 60, 148 * 60, "Messages")])
+
+    def test_laptop_in_use_ends_a_silent_app(self):
+        recs = [ev(0, "open", "Messages"), ev(50 * 60, "open", "Gmail")]
+        away = [(t(5 * 60), t(60 * 60))]  # laptop not-afk from minute 5
+        out = simple(fuse(recs, t(51 * 60), away))
+        self.assertEqual(out[0], (0, QUIET_AWAY, "Messages"))
+        self.assertEqual(out[-1], (50 * 60, 51 * 60, "Gmail"))
+
+    def test_away_ignored_while_the_phone_keeps_logging(self):
+        recs = [ev(0, "open", "Maps")] + [ping(m * 60) for m in range(1, 40)] + [ev(40 * 60, "open", "Mail")]
+        away = [(t(0), t(40 * 60))]
+        self.assertEqual(simple(fuse(recs, t(41 * 60), away))[0], (0, 40 * 60, "Maps"))

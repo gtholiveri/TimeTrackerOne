@@ -73,4 +73,5 @@ def to_record(d: dict) -> Record | None:
         cur=d.get("cur"),
         input=d.get("input"),
         run=d.get("run"),
+        lk=d.get("lk"),
     )
