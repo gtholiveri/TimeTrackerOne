@@ -1,5 +1,6 @@
-// The Block tab: Screen Time access, the block sets, what's blocked now (with
-// the override), deciders waiting for approval, and a test block.
+// The Block tab: what's blocked now (with the override), deciders waiting
+// for approval, the block sets and recent blocks. Screen Time access, the
+// enrolled deciders and a test block live in Status > Setup.
 
 import FamilyControls
 import SwiftUI
@@ -8,34 +9,29 @@ struct BlockView: View {
     @ObservedObject private var engine = TTBlockEngine.shared
     @State private var editing: TTBlockSet?
     @State private var overriding: TTBlock?
-    @State private var testSet = "video"
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Screen Time", value: engine.authorization)
-                    if engine.authorization != "approved" {
+                if engine.authorization != "approved" {
+                    Section {
                         Button("Allow Screen Time access") { Task { await engine.requestAuthorization() } }
+                    } footer: {
+                        Text("Blocking needs Screen Time access (now: \(engine.authorization)).")
                     }
-                    if !TTBlockGroup.shared {
-                        Text("This build has no app group, so scheduled blocks start only when the app runs.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    Text("Blocks always end on their own at their end time, even with the app closed and no network.")
                 }
 
                 let active = engine.blocks.filter { $0.state == "active" && $0.end > Date() }
                 let upcoming = engine.blocks.filter { $0.state == "scheduled" }
-                if !active.isEmpty || !upcoming.isEmpty {
-                    Section("Blocked now") {
-                        ForEach(active) { b in
-                            BlockRow(block: b)
-                            Button("Override…") { overriding = b }
-                        }
-                        ForEach(upcoming) { b in BlockRow(block: b) }
+                Section("Blocked now") {
+                    if active.isEmpty && upcoming.isEmpty {
+                        Text("Nothing is blocked.").foregroundStyle(.secondary)
                     }
+                    ForEach(active) { b in
+                        BlockRow(block: b)
+                        Button("Override…") { overriding = b }
+                    }
+                    ForEach(upcoming) { b in BlockRow(block: b) }
                 }
 
                 if !engine.waiting.isEmpty {
@@ -69,33 +65,10 @@ struct BlockView: View {
                     Text("Deciders block by set name. What's in a set stays on this phone. Anything in essentials is never blocked.")
                 }
 
-                Section("Test") {
-                    Picker("Set", selection: $testSet) {
-                        ForEach(engine.sets.keys.sorted().filter { $0 != TTBlockSet.essentials }, id: \.self) { Text($0) }
-                    }
-                    Button("Block \(testSet) for 15 minutes") { engine.manualBlock(sets: [testSet], minutes: 15) }
-                }
-
-                if !engine.enrolled.isEmpty {
-                    Section("Deciders") {
-                        ForEach(engine.enrolled) { d in
-                            LabeledContent(d.name, value: d.scopes.joined(separator: ", "))
-                                .swipeActions { Button("Remove", role: .destructive) { engine.remove(d) } }
-                        }
-                    }
-                }
-
                 let ended = engine.blocks.filter { $0.state == "ended" }.prefix(15)
                 if !ended.isEmpty {
                     Section("Recent") {
                         ForEach(Array(ended)) { b in BlockRow(block: b) }
-                    }
-                }
-
-                Section {
-                    LabeledContent("Inbox checked", value: engine.lastFetch.map { TTTime.ago($0) } ?? "never")
-                    if !engine.lastError.isEmpty {
-                        Text(engine.lastError).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }

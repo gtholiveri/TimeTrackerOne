@@ -42,42 +42,29 @@ private struct SourceFooter: View {
 // MARK: - timeline
 
 struct TimelineView: View {
-    enum Mode: String, CaseIterable { case screen = "Screen", devices = "Devices", phone = "Phone events" }
-    @State var day: String
+    enum Mode: String, CaseIterable { case screen = "Attention", devices = "All devices" }
+    let day: String
     @State private var mode = Mode.screen
     @State private var segments: [TTSegment] = []
-    @State private var phone: DayLines?
     @State private var error: String?
     @State private var loading = false
 
-    init(initialDay: String = TTArchive.dayKey(Date())) { _day = State(initialValue: initialDay) }
+    init(day: String = TTArchive.dayKey(Date())) { self.day = day }
 
     var body: some View {
         List {
             Section {
-                DayPicker(day: $day)
                 Picker("View", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) } }
                     .pickerStyle(.segmented)
             }
             if let error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
-            if mode == .phone {
-                Section {
-                    ForEach(phone?.of(["open", "close", "start", "change", "beat", "end", "visit", "motion", "locpause"]) ?? []) { l in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(TTTime.clock(l.date)).font(.caption.monospacedDigit()).frame(width: 64, alignment: .leading)
-                            Text(l.summary).font(.subheadline)
-                        }
-                    }
-                } footer: { SourceFooter(lines: phone) }
-            } else {
-                Section {
-                    ForEach(segments) { s in SegmentRow(s: s, showDevice: mode == .devices) }
-                } footer: {
-                    Text("\(segments.count) segments of 30 s or more, fused by the relay")
-                }
+            Section {
+                ForEach(segments) { s in SegmentRow(s: s, showDevice: mode == .devices) }
+            } footer: {
+                Text("\(segments.count) stretches of 30 s or more. Green is productive, red distracting.")
             }
         }
-        .navigationTitle("Timeline")
+        .navigationTitle("Activity")
         .overlay { if loading { ProgressView() } }
         .refreshable { await load() }
         .task(id: "\(day)|\(mode.rawValue)") { await load() }
@@ -87,10 +74,6 @@ struct TimelineView: View {
         loading = true
         defer { loading = false }
         error = nil
-        if mode == .phone {
-            phone = await DayLines.load(day)
-            return
-        }
         do {
             // A bare date as end means "through that day" (the relay's tracking day starts at 4 AM).
             let q = ["start": day, "end": day, "tz": TimeZone.current.identifier,
@@ -139,12 +122,12 @@ private struct SegmentRow: View {
 // MARK: - map
 
 struct MapDayView: View {
-    @State var day: String
+    let day: String
     @State private var lines: DayLines?
     @State private var maxAccuracy = 100.0
     @State private var loading = false
 
-    init(initialDay: String = TTArchive.dayKey(Date())) { _day = State(initialValue: initialDay) }
+    init(day: String = TTArchive.dayKey(Date())) { self.day = day }
 
     private var fixes: [PhoneLine] {
         (lines?.of(["loc"]) ?? []).filter { (Double($0["acc"] ?? "") ?? 9999) <= maxAccuracy && $0.coordinate != nil }
@@ -194,8 +177,7 @@ struct MapDayView: View {
             .frame(minHeight: 320)
             List {
                 Section {
-                    DayPicker(day: $day)
-                    LabeledContent("GPS fixes", value: "\(fixes.count)")
+                        LabeledContent("GPS fixes", value: "\(fixes.count)")
                     LabeledContent("Distance", value: String(format: "%.1f km", distanceKm))
                     LabeledContent("Median accuracy", value: medianAccuracy)
                     Picker("Hide fixes worse than", selection: $maxAccuracy) {
@@ -228,10 +210,10 @@ struct MapDayView: View {
 // MARK: - motion
 
 struct MotionView: View {
-    @State var day: String
+    let day: String
     @State private var lines: DayLines?
 
-    init(initialDay: String = TTArchive.dayKey(Date())) { _day = State(initialValue: initialDay) }
+    init(day: String = TTArchive.dayKey(Date())) { self.day = day }
 
     private struct Stretch: Identifiable {
         let activity: String
@@ -256,7 +238,6 @@ struct MotionView: View {
         let s = stretches
         let totals = Dictionary(grouping: s, by: \.activity).mapValues { $0.reduce(0) { $0 + $1.seconds } }
         List {
-            Section { DayPicker(day: $day) }
             if !totals.isEmpty {
                 Section("Totals") {
                     Chart(totals.sorted { $0.value > $1.value }, id: \.key) { k, v in
@@ -291,7 +272,7 @@ struct RawLinesView: View {
     @State private var search = ""
     @State private var useRelay = true
 
-    init(initialDay: String = TTArchive.dayKey(Date())) { _day = State(initialValue: initialDay) }
+    init(day: String = TTArchive.dayKey(Date())) { _day = State(initialValue: day) }
 
     private var kinds: [String] { ["all"] + Set((lines?.lines ?? []).map(\.kind)).sorted() }
     private var shown: [PhoneLine] {

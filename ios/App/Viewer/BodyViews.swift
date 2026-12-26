@@ -1,107 +1,45 @@
-// WHOOP as the relay pulled it: recovery, sleep, strain and workouts per day.
+// WHOOP as the relay pulled it (recovery, sleep, strain, workouts) and the
+// phone's own beat-to-beat heart rate, for the Day and Trends tabs.
 
 import Charts
 import SwiftUI
 
-struct WhoopView: View {
-    @State private var records: [[String: Any]] = []
-    @State private var status: [String: Any] = [:]
-    @State private var error: String?
-    @State private var days = 14
-    @State private var loading = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let error {
-                    Section { Text(error).font(.footnote).foregroundStyle(.secondary) }
-                }
-                if !status.isEmpty {
-                    Section("Sync") {
-                        LabeledContent("Connected", value: (status["connected"] as? Bool) == true ? "Yes" : "No")
-                        if let t = status["last_sync"] as? Double {
-                            LabeledContent("Last sync", value: TTTime.ago(Date(timeIntervalSince1970: t)))
-                        }
-                        if let e = status["error"] as? String { Text(e).font(.caption).foregroundStyle(.red) }
-                    }
-                }
-                Section("Heart rate today (this phone)") { HeartTodayChart() }
-                let recs = rows(kind: "recovery")
-                if !recs.isEmpty {
-                    Section("Recovery") {
-                        Chart(recs, id: \.date) { r in
-                            BarMark(x: .value("Day", r.date, unit: .day), y: .value("Recovery", r.value))
-                                .foregroundStyle(r.value >= 67 ? .green : r.value >= 34 ? .yellow : .red)
-                        }
-                        .chartYScale(domain: 0...100)
-                        .frame(height: 140)
-                    }
-                }
-                Section("Days") {
-                    ForEach(dayKeys, id: \.self) { day in WhoopDayRow(day: day, records: records(on: day)) }
-                }
-                Section {
-                    Picker("Days", selection: $days) { Text("7").tag(7); Text("14").tag(14); Text("30").tag(30); Text("90").tag(90) }
-                }
-            }
-            .navigationTitle("WHOOP")
-            .overlay { if loading && records.isEmpty { ProgressView() } }
-            .refreshable { await load() }
-            .task(id: days) { await load() }
-        }
-    }
-
-    private struct Point { let date: Date; let value: Double }
-
-    private func rows(kind: String) -> [Point] {
-        records.filter { $0["kind"] as? String == kind }.compactMap { r in
-            guard let d = Self.when(r), let s = (r["score"] as? [String: Any])?["recovery_score"] as? Double else { return nil }
-            return Point(date: d, value: s)
-        }
-    }
-
+enum Whoop {
     /// When a record happened: its end (sleeps and cycles end on the morning they count for), else start or creation.
-    nonisolated static func when(_ r: [String: Any]) -> Date? {
+    static func when(_ r: [String: Any]) -> Date? {
         TTTime.parse(r["end"] as? String) ?? TTTime.parse(r["start"] as? String) ?? TTTime.parse(r["created_at"] as? String)
     }
 
-    private func records(on day: String) -> [[String: Any]] {
-        records.filter { r in Self.when(r).map(TTArchive.dayKey) == day }
+    static func num(_ v: Any?) -> Double? { (v as? Double) ?? (v as? Int).map(Double.init) }
+    static func score(_ r: [String: Any]) -> [String: Any] { r["score"] as? [String: Any] ?? [:] }
+
+    /// Recovery % of a record, if it is a scored recovery.
+    static func recovery(_ r: [String: Any]) -> Double? {
+        r["kind"] as? String == "recovery" ? num(score(r)["recovery_score"]) : nil
     }
 
-    private var dayKeys: [String] {
-        Set(records.compactMap { Self.when($0).map(TTArchive.dayKey) }).sorted(by: >)
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        do {
-            let client = try TTRelayClient.fromSettings()
-            status = (try? await client.json("tt/whoop/status")) as? [String: Any] ?? [:]
-            records = (try await client.json("tt/whoop", ["days": "\(days)"])) as? [[String: Any]] ?? []
-            error = records.isEmpty ? "No WHOOP records yet." : nil
-        } catch {
-            self.error = error.localizedDescription
-        }
+    /// Hours asleep of a main (non-nap) sleep.
+    static func sleepHours(_ r: [String: Any]) -> Double? {
+        guard r["kind"] as? String == "sleep", (r["nap"] as? Bool) != true else { return nil }
+        let stages = score(r)["stage_summary"] as? [String: Any] ?? [:]
+        guard let inBed = num(stages["total_in_bed_time_milli"]) else { return nil }
+        return (inBed - (num(stages["total_awake_time_milli"]) ?? 0)) / 3_600_000
     }
 }
 
 struct WhoopDayRow: View {
-    let day: String
     let records: [[String: Any]]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(DayTitle.title(day)).font(.headline)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
                 Text(l).font(.subheadline)
             }
         }
     }
 
-    private func score(_ r: [String: Any]) -> [String: Any] { r["score"] as? [String: Any] ?? [:] }
-    private func num(_ v: Any?) -> Double? { (v as? Double) ?? (v as? Int).map(Double.init) }
+    private func score(_ r: [String: Any]) -> [String: Any] { Whoop.score(r) }
+    private func num(_ v: Any?) -> Double? { Whoop.num(v) }
 
     private var lines: [String] {
         var out: [String] = []
@@ -138,8 +76,9 @@ struct WhoopDayRow: View {
     }
 }
 
-/// Today's beat-to-beat heart rate from the phone's own archive, averaged per minute to draw.
-struct HeartTodayChart: View {
+/// A day's beat-to-beat heart rate from the phone's own archive, averaged per minute to draw.
+struct HeartDayChart: View {
+    let day: String
     private struct Point: Identifiable { let date: Date; let bpm: Double; var id: Date { date } }
     @State private var points: [Point] = []
     @State private var samples = 0
@@ -147,7 +86,7 @@ struct HeartTodayChart: View {
     var body: some View {
         Group {
             if points.isEmpty {
-                Text("No heart rate yet today. Connect it in Data > Setup > Heart rate.")
+                Text("No heart rate recorded on this phone for this day.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 Chart(points) { p in
@@ -159,13 +98,13 @@ struct HeartTodayChart: View {
                 Text("\(samples) samples").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .task { load() }
+        .task(id: day) { load() }
     }
 
     private func load() {
         var byMinute: [Date: (sum: Double, n: Int)] = [:]
         var count = 0
-        for raw in TTArchive.lines(day: TTArchive.dayKey(Date())) where raw.contains("|kind=hr|") {
+        for raw in TTArchive.lines(day: day) where raw.contains("|kind=hr|") {
             guard let line = PhoneLine(raw), let start = line.date,
                   let bpms = line["bpm"]?.split(separator: ",") else { continue }
             let offsets = (line["t"] ?? "").split(separator: ",", omittingEmptySubsequences: false)

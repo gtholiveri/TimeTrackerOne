@@ -61,6 +61,8 @@ struct TimeTrackerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
     @State private var tab = "day"
+    /// The day the Day tab shows; Trends can set it.
+    @State private var day = TTArchive.dayKey(Date())
 
     init() {
         // Must run once while unlocked so the lock probe has its canary file.
@@ -70,12 +72,11 @@ struct TimeTrackerApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $tab) {
-                FusedDayView().tabItem { Label("Day", systemImage: "calendar.day.timeline.left") }.tag("day")
-                NavigationStack { TimelineView() }.tabItem { Label("Timeline", systemImage: "list.bullet.rectangle") }.tag("timeline")
-                NavigationStack { MapDayView() }.tabItem { Label("Map", systemImage: "map") }.tag("map")
+                FusedDayView(day: $day).tabItem { Label("Day", systemImage: "calendar.day.timeline.left") }.tag("day")
+                TrendsView(open: { day = $0; tab = "day" })
+                    .tabItem { Label("Trends", systemImage: "chart.bar.xaxis") }.tag("trends")
                 BlockView().tabItem { Label("Block", systemImage: "hand.raised") }.tag("block")
-                WhoopView().tabItem { Label("WHOOP", systemImage: "heart.text.square") }.tag("whoop")
-                DataView().tabItem { Label("Data", systemImage: "chart.bar.doc.horizontal") }.tag("data")
+                StatusView().tabItem { Label("Status", systemImage: "checkmark.circle") }.tag("status")
             }
         }
         .onChange(of: phase) { _, now in
@@ -90,105 +91,5 @@ struct TimeTrackerApp: App {
                 Task { await TTLog.shared.flush() }
             }
         }
-    }
-}
-
-struct StatusView: View {
-    @State private var relay = TTSettings.relayURL
-    @State private var device = TTSettings.deviceName
-    @State private var pending = 0
-    @State private var tick = 0
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Relay") {
-                    TextField("https://<relay>/tt/ingest?key=…", text: $relay, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.footnote.monospaced())
-                        .onChange(of: relay) { _, v in TTSettings.relayURL = v }
-                    TextField("Device name", text: $device)
-                        .onChange(of: device) { _, v in TTSettings.deviceName = v }
-                    Text("Set once. Everything (uploads, this app's viewer, agents) uses the same key in this URL.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section {
-                    WatchStatusRows()
-                    LabeledContent("Extra copies told to stop", value: "\(TTWatchGuard.stopsSent)")
-                } header: {
-                    Text("TT Watch")
-                } footer: {
-                    Text("Optional. The open/close automations are only Get Current App, then Log App Opened (or Closed). They never start TT Watch: an automation that runs it fails with \"took too long to run\". Delete any If / Run Shortcut steps left in them.")
-                }
-                Section("This phone's copy") {
-                    LabeledContent("Days kept", value: "\(TTArchive.days().count)")
-                    LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: Int64(TTArchive.size()), countStyle: .file))
-                    NavigationLink("Raw lines") { RawLinesView() }
-                    NavigationLink("Motion") { MotionView() }
-                }
-                Section("Uploads") {
-                    LabeledContent("Waiting to upload", value: "\(pending) lines")
-                    LabeledContent("Last upload", value: TTSettings.lastUploadOK.map { $0.formatted(date: .abbreviated, time: .standard) } ?? "never")
-                    if !TTSettings.lastError.isEmpty {
-                        Text(TTSettings.lastError).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Button("Upload now") {
-                        Task { await TTLog.shared.flush(); await refresh() }
-                    }
-                }
-                Section("Location and movement") {
-                    LabeledContent("Location", value: TTSensors.shared.locationStatus)
-                    LabeledContent("Motion & Fitness", value: TTSensors.shared.motionStatus)
-                    Button("Allow location and motion") {
-                        TTSensors.shared.requestPermissions()
-                    }
-                    Text("Choose \"Allow While Using App\", then \"Change to Always Allow\" when iOS asks again. Always is what lets TimeTracker record your GPS track, places and movement while it's closed.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section {
-                    HeartStatusRows()
-                } header: {
-                    Text("Heart rate")
-                } footer: {
-                    Text("Turn on Heart Rate Broadcast in the WHOOP app (Device settings), then tap Connect. Every beat's bpm and RR interval is kept on the phone and uploaded like everything else. It reconnects by itself; only force-quitting TimeTracker stops it.")
-                }
-                Section("Safari") {
-                    Text("Settings → Apps → Safari → Extensions → TT Safari → on, All Websites: Allow. The relay and key are built in, so there is nothing to type.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text("Lock canary (test T12): \(ProtectedCanary.readable() ? "ready" : "missing")")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Setup")
-            .id(tick)
-            .task { await refresh() }
-            .refreshable { await TTLog.shared.flush(); await refresh() }
-        }
-    }
-
-    private func refresh() async {
-        pending = await TTLog.shared.pendingCount()
-        tick += 1
-    }
-}
-
-struct HeartStatusRows: View {
-    @State private var tick = 0
-    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        let h = TTHeart.shared
-        Group {
-            LabeledContent("Status", value: h.enabled ? h.state : "Off")
-            if let bpm = h.lastBPM, let at = h.lastSample {
-                LabeledContent("Last", value: "\(bpm) bpm, \(TTTime.ago(at))")
-            }
-            Button(h.enabled ? "Look for sensor again" : "Connect heart rate") {
-                if h.enabled { h.forgetSensor() } else { h.enable() }
-            }
-        }
-        .id(tick)
-        .onReceive(timer) { _ in tick += 1 }
     }
 }

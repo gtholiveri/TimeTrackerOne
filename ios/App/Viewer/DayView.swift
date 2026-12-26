@@ -1,13 +1,13 @@
-// The "Day" tab: everything recorded about one day on one timeline. Screen
-// time per device, what was going on in Claude (the relay's labels), places,
-// motion, WHOOP sleep and workouts, and when TT Watch was running. Below the
-// lanes, the same day as lists.
+// The "Day" tab: how one day went. First the verdict (productive against
+// distracting, compared with the week before), then the story, the lanes and
+// where the time went. Everything else about the day is one tap down, and all
+// of it follows the day picked here (the Trends tab can pick it too).
 
 import Charts
 import SwiftUI
 
 struct FusedDayView: View {
-    @State private var day = TTArchive.dayKey(Date())
+    @Binding var day: String
     @State private var data = FusedDay.empty
     @State private var loading = false
     @State private var picked: FusedDay.Bar?
@@ -16,12 +16,8 @@ struct FusedDayView: View {
         NavigationStack {
             List {
                 Section { DayPicker(day: $day) }
+                VerdictSection(data: data)
                 StorySection(day: day, stories: $data.stories)
-                if !data.errors.isEmpty {
-                    Section {
-                        ForEach(data.errors, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
-                    }
-                }
                 Section {
                     LanesChart(data: data, picked: $picked)
                     if let b = picked { PickedBar(bar: b) }
@@ -30,38 +26,11 @@ struct FusedDayView: View {
                 } footer: {
                     Text("Tap a bar for what it was.")
                 }
-                totals
-                if !data.claude.isEmpty {
-                    Section("In Claude") {
-                        ForEach(data.claude) { ClaudeBlockRow(block: $0) }
-                    }
-                }
-                if !data.whoop.isEmpty {
-                    Section("WHOOP") { WhoopDayRow(day: day, records: data.whoop) }
-                }
-                if !data.visits.isEmpty {
-                    Section("Places") {
-                        ForEach(data.visits) { v in
-                            HStack {
-                                Text("\(TTTime.clock(v.start))–\(v.open ? "now" : TTTime.clock(v.end))")
-                                    .font(.caption.monospacedDigit())
-                                Spacer()
-                                Text(TTTime.duration(v.end.timeIntervalSince(v.start)))
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                if let url = v.mapsURL { Link(destination: url) { Image(systemName: "map") } }
-                            }
-                        }
-                    }
-                }
-                if !data.watchRuns.isEmpty {
-                    Section("TT Watch") {
-                        ForEach(data.watchRuns) { r in
-                            HStack {
-                                Text("\(TTTime.clock(r.start))–\(TTTime.clock(r.end))").font(.caption.monospacedDigit())
-                                Spacer()
-                                Text(r.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+                if let sum = data.summary { WhereItWentSection(sum: sum) }
+                details
+                if !data.errors.isEmpty {
+                    Section("Couldn't load") {
+                        ForEach(data.errors, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -72,13 +41,27 @@ struct FusedDayView: View {
         }
     }
 
-    @ViewBuilder private var totals: some View {
-        let t = data.totals
-        if !t.isEmpty {
-            Section("Totals") {
-                ForEach(t, id: \.0) { name, seconds in
-                    LabeledContent(name, value: TTTime.duration(seconds))
+    /// One row per kind of detail, each with its headline number.
+    @ViewBuilder private var details: some View {
+        Section("Details") {
+            NavigationLink { TimelineView(day: day) } label: {
+                DetailRow("Every stretch of activity", "list.bullet.rectangle",
+                          data.summary.map { TTTime.duration($0.attention_seconds) })
+            }
+            if !data.claude.isEmpty {
+                NavigationLink { ClaudeListView(blocks: data.claude, title: DayTitle.title(day)) } label: {
+                    DetailRow("In Claude", "bubble.left.and.text.bubble.right",
+                              "\(data.claude.count) · \(TTTime.duration(data.claude.reduce(0) { $0 + $1.seconds }))")
                 }
+            }
+            NavigationLink { MapDayView(day: day) } label: {
+                DetailRow("Places and route", "map", data.visits.isEmpty ? nil : "\(data.visits.count) places")
+            }
+            NavigationLink { MotionView(day: day) } label: {
+                DetailRow("Moving", "figure.walk", data.moving > 0 ? TTTime.duration(data.moving) : nil)
+            }
+            NavigationLink { BodyDayView(day: day, whoop: data.whoop) } label: {
+                DetailRow("Heart rate, sleep, recovery", "heart", data.recovery.map { "recovery \(Int($0))%" })
             }
         }
     }
@@ -88,6 +71,201 @@ struct FusedDayView: View {
         defer { loading = false }
         picked = nil
         data = await FusedDay.load(day)
+    }
+}
+
+private struct DetailRow: View {
+    let title: String
+    let icon: String
+    let value: String?
+    init(_ title: String, _ icon: String, _ value: String?) { self.title = title; self.icon = icon; self.value = value }
+    var body: some View {
+        LabeledContent { Text(value ?? "") } label: { Label(title, systemImage: icon) }
+    }
+}
+
+// MARK: - the verdict
+
+enum Rating {
+    static let order = ["productive", "neutral", "distracting", ""]
+    static func name(_ r: String) -> String { r.isEmpty ? "unrated" : r }
+    static func color(_ r: String) -> Color {
+        switch r {
+        case "productive": return .green
+        case "distracting": return .red
+        case "neutral": return .blue
+        default: return .gray
+        }
+    }
+    /// by_rating with every unknown key folded into "".
+    static func folded(_ m: [String: Double]) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for (k, v) in m { out[order.contains(k) ? k : "", default: 0] += v }
+        return out
+    }
+}
+
+/// Productive against distracting as one bar, the day's key numbers, and how
+/// it compares with the seven days before.
+private struct VerdictSection: View {
+    let data: FusedDay
+
+    var body: some View {
+        if let s = data.summary {
+            let r = Rating.folded(s.by_rating)
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(TTTime.duration(s.attention_seconds)).font(.largeTitle.bold().monospacedDigit())
+                        Text("on screens").foregroundStyle(.secondary)
+                    }
+                    RatingBar(byRating: r, total: s.attention_seconds)
+                    HStack(spacing: 14) {
+                        ForEach(Rating.order, id: \.self) { k in
+                            if let v = r[k], v >= 60 {
+                                Label(TTTime.duration(v), systemImage: "circle.fill")
+                                    .labelStyle(DotLabel(color: Rating.color(k)))
+                            }
+                        }
+                    }
+                    .font(.caption.monospacedDigit())
+                }
+                .padding(.vertical, 4)
+                if let b = data.baseline {
+                    Compare("Productive", r["productive"] ?? 0, b.productive, upIsGood: true)
+                    Compare("Distracting", r["distracting"] ?? 0, b.distracting, upIsGood: false)
+                }
+                LabeledContent("Longest focus", value: TTTime.duration(s.longest_productive_streak_seconds))
+                LabeledContent("Phone unlocks", value: "\(s.phone_unlocks)")
+                if let a = TTTime.parse(s.first_active), let e = TTTime.parse(s.last_active) {
+                    LabeledContent("Active", value: "\(TTTime.clock(a)) to \(TTTime.clock(e))")
+                }
+                if let h = data.sleepHours {
+                    LabeledContent("Slept", value: TTTime.duration(h * 3600))
+                }
+            } footer: {
+                if data.baseline != nil { Text("Arrows compare with the average of the 7 days before.") }
+            }
+        } else if !data.errors.isEmpty || !data.bars.isEmpty {
+            Section { Text("No screen time for this day.").foregroundStyle(.secondary) }
+        }
+    }
+}
+
+struct RatingBar: View {
+    let byRating: [String: Double]
+    let total: Double
+    var body: some View {
+        GeometryReader { g in
+            HStack(spacing: 1) {
+                ForEach(Rating.order, id: \.self) { k in
+                    if let v = byRating[k], v > 0, total > 0 {
+                        Rectangle().fill(Rating.color(k)).frame(width: max(1, g.size.width * v / total))
+                    }
+                }
+            }
+        }
+        .frame(height: 14)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct DotLabel: LabelStyle {
+    let color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            configuration.title
+        }
+    }
+}
+
+/// "Distracting  2h 10m  ↑ 40m" against a baseline.
+struct Compare: View {
+    let title: String
+    let value: Double
+    let base: Double
+    let upIsGood: Bool
+    init(_ title: String, _ value: Double, _ base: Double, upIsGood: Bool) {
+        self.title = title; self.value = value; self.base = base; self.upIsGood = upIsGood
+    }
+    var body: some View {
+        let d = value - base
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                Text(TTTime.duration(value)).monospacedDigit()
+                if abs(d) >= 300 {
+                    let good = (d > 0) == upIsGood
+                    Label(TTTime.duration(abs(d)), systemImage: d > 0 ? "arrow.up" : "arrow.down")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(good ? .green : .red)
+                } else {
+                    Text("as usual").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Top categories, apps or sites, as bars.
+private struct WhereItWentSection: View {
+    enum By: String, CaseIterable { case categories = "Categories", apps = "Apps", sites = "Sites" }
+    let sum: TTSummary.Day
+    @State private var by = By.categories
+
+    var body: some View {
+        let items: [TTNamed] = switch by {
+        case .categories: sum.by_top_category
+        case .apps: sum.top_apps
+        case .sites: sum.top_domains
+        }
+        Section("Where it went") {
+            Picker("By", selection: $by) { ForEach(By.allCases, id: \.self) { Text($0.rawValue) } }
+                .pickerStyle(.segmented)
+            let top = Array(items.filter { $0.seconds >= 60 }.prefix(8))
+            if top.isEmpty {
+                Text("Nothing yet.").foregroundStyle(.secondary)
+            } else {
+                Chart(top) { item in
+                    BarMark(x: .value("Minutes", item.seconds / 60), y: .value("Name", item.name.isEmpty ? "?" : item.name))
+                        .annotation(position: .trailing) {
+                            Text(TTTime.duration(item.seconds)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                }
+                .chartXAxis(.hidden)
+                .frame(height: CGFloat(top.count) * 30 + 10)
+            }
+        }
+    }
+}
+
+// MARK: - one tap down
+
+struct ClaudeListView: View {
+    let blocks: [ClaudeBlock]
+    let title: String
+    var body: some View {
+        List { ForEach(blocks) { ClaudeBlockRow(block: $0) } }
+            .navigationTitle("In Claude")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct BodyDayView: View {
+    let day: String
+    let whoop: [[String: Any]]
+    var body: some View {
+        List {
+            Section("Heart rate (this phone)") { HeartDayChart(day: day) }
+            Section("WHOOP") {
+                if whoop.isEmpty {
+                    Text("No WHOOP records for this day.").foregroundStyle(.secondary)
+                } else {
+                    WhoopDayRow(records: whoop)
+                }
+            }
+        }
+        .navigationTitle("Body")
     }
 }
 
@@ -117,32 +295,31 @@ struct FusedDay {
         }
     }
 
-    struct Run: Identifiable {
-        let run: String
-        let start: Date
-        let end: Date
-        let ended: Bool
-        let lines: Int
-        var id: String { run + "\(start.timeIntervalSince1970)" }
-        var detail: String { "\(lines) lines" + (ended ? ", ended" : "") }
-    }
-
     var dayStart: Date
     var dayEnd: Date
     var bars: [Bar] = []
     var claude: [ClaudeBlock] = []
     var whoop: [[String: Any]] = []
     var visits: [Visit] = []
-    var watchRuns: [Run] = []
     var stories: [DayStory] = []
-    var totals: [(String, Double)] = []
+    var summary: TTSummary.Day?
+    /// Average productive and distracting seconds over the 7 days before.
+    var baseline: (productive: Double, distracting: Double)?
+    var moving = 0.0
     var errors: [String] = []
 
+    /// WHOOP records that count for this day (they end on it: last night's sleep, this morning's recovery).
+    private var whoopOfDay: [[String: Any]] {
+        whoop.filter { Whoop.when($0).map { $0 >= dayStart && $0 < dayEnd } ?? false }
+    }
+    var recovery: Double? { whoopOfDay.compactMap(Whoop.recovery).first }
+    var sleepHours: Double? { whoopOfDay.compactMap(Whoop.sleepHours).max() }
+
     static let empty = FusedDay(dayStart: Date(), dayEnd: Date())
-    var isEmpty: Bool { bars.isEmpty && claude.isEmpty && whoop.isEmpty }
+    var isEmpty: Bool { bars.isEmpty && claude.isEmpty && whoop.isEmpty && summary == nil }
 
     /// The lanes, top to bottom; a lane only shows when it has something.
-    static let laneOrder = ["Phone", "Laptop", "Other", "Claude", "Places", "Moving", "Sleep", "Workout", "TT Watch"]
+    static let laneOrder = ["Phone", "Laptop", "Other", "Claude", "Places", "Moving", "Sleep", "Workout"]
     var lanes: [String] { Self.laneOrder.filter { l in bars.contains { $0.lane == l } } }
 
     static func load(_ day: String) async -> FusedDay {
@@ -160,22 +337,33 @@ struct FusedDay {
         async let act = client.decode(TTActivity.self, "tt/activity", range.merging(["view": "devices", "min_seconds": "30"]) { $1 })
         async let blocks = client.decode(ClaudeBlocks.self, "tt/claude/blocks", range)
         async let whoopAll = client.json("tt/whoop", ["days": "\(daysBack)"])
-        async let phone = DayLines.load(day, kinds: ["visit", "motion", "start", "beat", "change", "end"])
+        async let phone = DayLines.load(day, kinds: ["visit", "motion"])
         async let story = client.decode(DayStories.self, "tt/story", ["day": day])
+        let weekBefore = TTArchive.dayKey(Calendar.current.date(byAdding: .day, value: -7, to: start)!)
+        async let sums = client.decode(TTSummary.self, "tt/summary",
+                                       ["start": weekBefore, "end": day, "tz": TimeZone.current.identifier, "top": "10"])
+
+        do {
+            let all = try await sums.days
+            out.summary = all.first { $0.day == day }
+            let before = all.filter { $0.day < day && $0.attention_seconds > 0 }
+            if before.count >= 3 {
+                let n = Double(before.count)
+                out.baseline = (before.reduce(0) { $0 + ($1.by_rating["productive"] ?? 0) } / n,
+                                before.reduce(0) { $0 + ($1.by_rating["distracting"] ?? 0) } / n)
+            }
+        } catch { out.errors.append("Screen time totals: \(error.localizedDescription)") }
 
         do { out.stories = try await story.stories } catch { out.errors.append("Story: \(error.localizedDescription)") }
 
         // Screen time per device.
         do {
-            var byLane: [String: Double] = [:]
             for s in try await act.segments {
                 guard let a = s.startDate, let b = s.endDate else { continue }
                 let lane = lane(of: s)
-                byLane[lane, default: 0] += s.seconds
                 out.bars.append(Bar(lane: lane, start: a, end: b, color: color(rating: s.rating),
                                     title: name(of: s), detail: [s.category, s.device].compactMap { $0 }.joined(separator: " · ")))
             }
-            out.totals = byLane.sorted { $0.value > $1.value }.map { ("\($0.key) screen", $0.value) }
         } catch { out.errors.append("Screen time: \(error.localizedDescription)") }
 
         // Claude.
@@ -186,8 +374,6 @@ struct FusedDay {
                 out.bars.append(Bar(lane: "Claude", start: a, end: e, color: color(kind: b.kind),
                                     title: b.label ?? "Claude", detail: b.summary ?? b.kind ?? ""))
             }
-            let secs = out.claude.reduce(0) { $0 + $1.seconds }
-            if secs > 0 { out.totals.append(("In Claude", secs)) }
         } catch { out.errors.append("Claude: \(error.localizedDescription)") }
 
         // WHOOP: what overlaps the day.
@@ -196,7 +382,7 @@ struct FusedDay {
             out.whoop = all.filter { r in
                 let a = TTTime.parse(r["start"] as? String), e = TTTime.parse(r["end"] as? String)
                 if let a, let e { return a < end && e > start }
-                return WhoopView.when(r).map { $0 >= start && $0 < end } ?? false
+                return Whoop.when(r).map { $0 >= start && $0 < end } ?? false
             }
             for r in out.whoop {
                 guard let a = TTTime.parse(r["start"] as? String), let e = TTTime.parse(r["end"] as? String) else { continue }
@@ -214,7 +400,7 @@ struct FusedDay {
             }
         } catch { out.errors.append("WHOOP: \(error.localizedDescription)") }
 
-        // Phone lines: places, motion, TT Watch.
+        // Phone lines: places and motion.
         let lines = await phone
         if let e = lines.relayError { out.errors.append("Phone lines from this phone only (relay: \(e))") }
         for v in lines.of(["visit"]) {
@@ -233,31 +419,15 @@ struct FusedDay {
         }
 
         let motion = lines.of(["motion"]).filter { $0.date != nil }
-        var moving = 0.0
         for (i, m) in motion.enumerated() {
             let a = m.date!, e = i + 1 < motion.count ? motion[i + 1].date! : max(stop, a)
             let what = m["activity"] ?? "?"
             guard !["stationary", "unknown", "?"].contains(what) else { continue }
-            moving += e.timeIntervalSince(a)
+            out.moving += e.timeIntervalSince(a)
             out.bars.append(Bar(lane: "Moving", start: a, end: e, color: color(motion: what), title: what.capitalized,
                                 detail: "\(m["conf"] ?? "?") confidence"))
         }
-        if moving > 0 { out.totals.append(("Moving", moving)) }
 
-        var runs: [String: (Date, Date, Bool, Int)] = [:]
-        for l in lines.of(["start", "beat", "change", "end"]) {
-            guard let t = l.date, let run = l["run"] else { continue }
-            var r = runs[run] ?? (t, t, false, 0)
-            r.0 = min(r.0, t); r.1 = max(r.1, t); r.3 += 1
-            if l.kind == "end" { r.2 = true }
-            runs[run] = r
-        }
-        out.watchRuns = runs.map { Run(run: $0.key, start: $0.value.0, end: $0.value.1, ended: $0.value.2, lines: $0.value.3) }
-            .sorted { $0.start < $1.start }
-        for r in out.watchRuns {
-            out.bars.append(Bar(lane: "TT Watch", start: r.start, end: max(r.end, r.start.addingTimeInterval(60)),
-                                color: .gray, title: "TT Watch running", detail: r.detail))
-        }
         return out
     }
 
@@ -488,7 +658,7 @@ private struct StorySection: View {
                     }
                 }
             } else {
-                Text("No story yet. One is written 6 hours into the day, and the last once you're asleep (WHOOP's sleep, or 4 quiet hours overnight).")
+                Text("No story yet. One is written 6 hours into the day and one after you fall asleep.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
