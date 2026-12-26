@@ -251,15 +251,25 @@ class Relay:
         self.prune_generic = False
         return dropped
 
+    def try_rederive(self) -> bool:
+        """One attempt at rederive_all; True once nothing is left to do. At start-up
+        aw-server may not be listening yet, so a failure is retried next cycle."""
+        if not self.backup_dir:
+            return True
+        try:
+            self.rederive_all(self.backup_dir)
+            return True
+        except Exception as e:  # keep relaying; try again next cycle
+            log("re-derive failed (retrying next cycle):", f"{type(e).__name__}: {e}")
+            return False
+
     def run_forever(self) -> None:
-        if self.backup_dir:
-            try:
-                self.rederive_all(self.backup_dir)
-            except Exception as e:  # keep relaying; the next start tries again
-                log("re-derive failed:", f"{type(e).__name__}: {e}")
+        rederived = self.try_rederive()
         while True:
             self.wake.wait(INTERVAL)
             self.wake.clear()
+            if not rederived:
+                rederived = self.try_rederive()
             try:
                 changes = self.sync_once()
                 if any(n for r in changes.values() for pair in r.values() for n in pair):
