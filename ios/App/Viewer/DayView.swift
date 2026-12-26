@@ -246,11 +246,34 @@ struct Compare: View {
     }
 }
 
-extension View {
-    /// The y axis's names to the left of the plot, centred on their bars, not
-    /// drawn over them.
-    func namesOutside() -> some View {
-        chartYAxis { AxisMarks(position: .leading) { _ in AxisValueLabel(centered: true, anchor: .trailing) } }
+/// Names and durations as plain horizontal bars: the name on the left, the
+/// bar scaled to the largest, the duration after it. (Swift Charts drew the
+/// names over the bars, half a row off.)
+struct BarList: View {
+    let items: [TTNamed]
+    var color: Color = .accentColor
+
+    var body: some View {
+        let top = items.map(\.seconds).max() ?? 1
+        VStack(spacing: 8) {
+            ForEach(items) { item in
+                HStack(spacing: 8) {
+                    Text(item.name.isEmpty ? "?" : item.name)
+                        .font(.subheadline).lineLimit(1).truncationMode(.middle)
+                        .frame(width: 112, alignment: .leading)
+                    GeometryReader { g in
+                        Capsule().fill(color)
+                            .frame(width: max(3, g.size.width * item.seconds / max(top, 1)), height: 10)
+                            .frame(maxHeight: .infinity)
+                    }
+                    .frame(height: 18)
+                    Text(TTTime.duration(item.seconds))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(width: 58, alignment: .trailing)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -295,15 +318,7 @@ private struct WhereItWentSection: View {
             if top.isEmpty {
                 Text("Nothing yet.").foregroundStyle(.secondary)
             } else {
-                Chart(top) { item in
-                    BarMark(x: .value("Minutes", item.seconds / 60), y: .value("Name", item.name.isEmpty ? "?" : item.name))
-                        .annotation(position: .trailing) {
-                            Text(TTTime.duration(item.seconds)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                }
-                .chartXAxis(.hidden)
-                .namesOutside()
-                .frame(height: CGFloat(top.count) * 30 + 10)
+                BarList(items: top)
             }
         }
     }
@@ -627,6 +642,7 @@ struct ClaudeBlockRow: View {
 // MARK: - the lanes
 
 private struct LanesChart: View {
+    static let laneHeight: CGFloat = 30
     let data: FusedDay
     @Binding var picked: FusedDay.Bar?
 
@@ -643,7 +659,8 @@ private struct LanesChart: View {
             }
             .chartXScale(domain: data.dayStart...data.dayEnd)
             .chartYScale(domain: lanes)
-            .namesOutside()
+            .chartYAxis(.hidden)
+            .chartPlotStyle { $0.frame(height: CGFloat(lanes.count) * Self.laneHeight) }
             .chartXAxis {
                 AxisMarks(values: .stride(by: .hour, count: 3)) { _ in
                     AxisGridLine()
@@ -665,7 +682,16 @@ private struct LanesChart: View {
                         }
                 }
             }
-            .frame(height: CGFloat(lanes.count) * 34 + 30)
+            .padding(.leading, 64)
+            .overlay(alignment: .topLeading) {
+                // Lane names beside the plot, one per lane band.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(lanes, id: \.self) { l in
+                        Text(l).font(.caption).foregroundStyle(.secondary)
+                            .frame(width: 60, height: Self.laneHeight, alignment: .leading)
+                    }
+                }
+            }
         }
     }
 

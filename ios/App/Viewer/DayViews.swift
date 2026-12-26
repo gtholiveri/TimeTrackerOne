@@ -240,12 +240,7 @@ struct MotionView: View {
         List {
             if !totals.isEmpty {
                 Section("Totals") {
-                    Chart(totals.sorted { $0.value > $1.value }, id: \.key) { k, v in
-                        BarMark(x: .value("Hours", v / 3600), y: .value("Activity", k.capitalized))
-                    }
-                    .chartXAxisLabel("hours")
-                    .namesOutside()
-                    .frame(height: CGFloat(totals.count) * 32 + 30)
+                    BarList(items: totals.sorted { $0.value > $1.value }.map { TTNamed(name: $0.key.capitalized, seconds: $0.value) }, color: .mint)
                 }
             }
             Section {

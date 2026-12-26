@@ -221,15 +221,7 @@ private struct TopCategories: View {
         return Group {
             if !top.isEmpty {
                 Section(byApps ? "Top apps, per day" : "Where it goes, per day") {
-                    Chart(top) { item in
-                        BarMark(x: .value("Minutes", item.seconds / 60), y: .value("Category", item.name.isEmpty ? "?" : item.name))
-                            .annotation(position: .trailing) {
-                                Text(TTTime.duration(item.seconds)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                    }
-                    .chartXAxis(.hidden)
-                    .namesOutside()
-                    .frame(height: CGFloat(top.count) * 30 + 10)
+                    BarList(items: top)
                 }
             }
         }
