@@ -86,57 +86,106 @@ private struct DetailRow: View {
 
 // MARK: - the verdict
 
-enum Rating {
-    static let order = ["productive", "neutral", "distracting", ""]
-    static func name(_ r: String) -> String { r.isEmpty ? "unrated" : r }
-    static func color(_ r: String) -> Color {
-        switch r {
-        case "productive": return .green
-        case "distracting": return .red
-        case "neutral": return .blue
-        default: return .gray
+/// How a day's screen time is split for the bars: by rating (productive,
+/// neutral, distracting) once the relay's categories rate a real share of it,
+/// otherwise by device, so the bars never come out one flat colour.
+struct Split {
+    struct Part: Identifiable {
+        let key: String
+        let label: String
+        let color: Color
+        let seconds: Double
+        var id: String { key }
+    }
+
+    let rated: Bool
+
+    /// Rated when at least a tenth of all the time in these days is productive or distracting.
+    init(_ days: [TTSummary.Day]) {
+        let total = days.reduce(0) { $0 + $1.attention_seconds }
+        let r = days.reduce(0) { $0 + ($1.by_rating["productive"] ?? 0) + ($1.by_rating["distracting"] ?? 0) }
+        rated = total > 0 && r / total >= 0.1
+    }
+
+    private static let ratings: [(String, String, Color)] = [
+        ("productive", "Productive", .green), ("neutral", "Neutral", .blue),
+        ("distracting", "Distracting", .red), ("", "Unrated", .gray)]
+    private static let devices: [(String, String, Color)] = [
+        ("desktop", "Laptop", .indigo), ("phone", "Phone", .orange), ("", "Other", .gray)]
+
+    var legend: [(key: String, label: String, color: Color)] { (rated ? Self.ratings : Self.devices).map { ($0.0, $0.1, $0.2) } }
+
+    func parts(_ d: TTSummary.Day) -> [Part] {
+        let table = rated ? Self.ratings : Self.devices
+        let source = rated ? d.by_rating : d.by_device_kind
+        var folded: [String: Double] = [:]
+        for (k, v) in source { folded[table.contains { $0.0 == k } ? k : "", default: 0] += v }
+        return table.compactMap { k, label, color in
+            folded[k].flatMap { $0 > 0 ? Part(key: k, label: label, color: color, seconds: $0) : nil }
         }
     }
-    /// by_rating with every unknown key folded into "".
-    static func folded(_ m: [String: Double]) -> [String: Double] {
+
+    /// The two rows compared against the baseline: (label, key, more is good?).
+    var compared: [(label: String, key: String, upIsGood: Bool?)] {
+        rated ? [("Productive", "productive", true), ("Distracting", "distracting", false)]
+              : [("Laptop", "desktop", nil), ("Phone", "phone", false)]
+    }
+
+    func seconds(_ d: TTSummary.Day, _ key: String) -> Double {
+        (rated ? d.by_rating : d.by_device_kind)[key] ?? 0
+    }
+
+    /// Average seconds per day for each compared key.
+    func average(_ days: [TTSummary.Day]) -> [String: Double] {
+        let used = days.filter { $0.attention_seconds > 0 }
+        guard !used.isEmpty else { return [:] }
         var out: [String: Double] = [:]
-        for (k, v) in m { out[order.contains(k) ? k : "", default: 0] += v }
+        for c in compared { out[c.key] = used.reduce(0) { $0 + seconds($1, c.key) } / Double(used.count) }
         return out
+    }
+
+    var note: String {
+        rated ? "Green productive, blue neutral, red distracting."
+              : "Split by device: the relay's categories don't rate apps yet, so there's no productive or distracting split."
     }
 }
 
-/// Productive against distracting as one bar, the day's key numbers, and how
-/// it compares with the seven days before.
+/// The day's time as one bar, its key numbers, and how it compares with the
+/// seven days before.
 private struct VerdictSection: View {
     let data: FusedDay
 
     var body: some View {
         if let s = data.summary {
-            let r = Rating.folded(s.by_rating)
+            let split = data.split
+            let parts = split.parts(s)
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(TTTime.duration(s.attention_seconds)).font(.largeTitle.bold().monospacedDigit())
                         Text("on screens").foregroundStyle(.secondary)
                     }
-                    RatingBar(byRating: r, total: s.attention_seconds)
+                    SplitBar(parts: parts, total: s.attention_seconds)
                     HStack(spacing: 14) {
-                        ForEach(Rating.order, id: \.self) { k in
-                            if let v = r[k], v >= 60 {
-                                Label(TTTime.duration(v), systemImage: "circle.fill")
-                                    .labelStyle(DotLabel(color: Rating.color(k)))
+                        ForEach(parts.filter { $0.seconds >= 60 }) { p in
+                            HStack(spacing: 4) {
+                                Circle().fill(p.color).frame(width: 8, height: 8)
+                                Text("\(p.label) \(TTTime.duration(p.seconds))")
                             }
                         }
                     }
                     .font(.caption.monospacedDigit())
                 }
                 .padding(.vertical, 4)
-                if let b = data.baseline {
-                    Compare("Productive", r["productive"] ?? 0, b.productive, upIsGood: true)
-                    Compare("Distracting", r["distracting"] ?? 0, b.distracting, upIsGood: false)
+                ForEach(split.compared, id: \.key) { c in
+                    if let b = data.baseline[c.key] {
+                        Compare(c.label, split.seconds(s, c.key), b, upIsGood: c.upIsGood)
+                    }
                 }
-                LabeledContent("Longest focus", value: TTTime.duration(s.longest_productive_streak_seconds))
                 LabeledContent("Phone unlocks", value: "\(s.phone_unlocks)")
+                if split.rated {
+                    LabeledContent("Longest focus", value: TTTime.duration(s.longest_productive_streak_seconds))
+                }
                 if let a = TTTime.parse(s.first_active), let e = TTTime.parse(s.last_active) {
                     LabeledContent("Active", value: "\(TTTime.clock(a)) to \(TTTime.clock(e))")
                 }
@@ -144,7 +193,8 @@ private struct VerdictSection: View {
                     LabeledContent("Slept", value: TTTime.duration(h * 3600))
                 }
             } footer: {
-                if data.baseline != nil { Text("Arrows compare with the average of the 7 days before.") }
+                Text((data.baseline.isEmpty ? "" : "Arrows compare with the average of the 7 days before. ")
+                     + (split.rated ? "" : split.note))
             }
         } else if !data.errors.isEmpty || !data.bars.isEmpty {
             Section { Text("No screen time for this day.").foregroundStyle(.secondary) }
@@ -152,15 +202,15 @@ private struct VerdictSection: View {
     }
 }
 
-struct RatingBar: View {
-    let byRating: [String: Double]
+struct SplitBar: View {
+    let parts: [Split.Part]
     let total: Double
     var body: some View {
         GeometryReader { g in
             HStack(spacing: 1) {
-                ForEach(Rating.order, id: \.self) { k in
-                    if let v = byRating[k], v > 0, total > 0 {
-                        Rectangle().fill(Rating.color(k)).frame(width: max(1, g.size.width * v / total))
+                ForEach(parts) { p in
+                    if total > 0 {
+                        Rectangle().fill(p.color).frame(width: max(1, g.size.width * p.seconds / total))
                     }
                 }
             }
@@ -170,23 +220,14 @@ struct RatingBar: View {
     }
 }
 
-private struct DotLabel: LabelStyle {
-    let color: Color
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            configuration.title
-        }
-    }
-}
-
 /// "Distracting  2h 10m  ↑ 40m" against a baseline.
 struct Compare: View {
     let title: String
     let value: Double
     let base: Double
-    let upIsGood: Bool
-    init(_ title: String, _ value: Double, _ base: Double, upIsGood: Bool) {
+    /// nil: neither direction is good or bad, so the arrow stays grey.
+    let upIsGood: Bool?
+    init(_ title: String, _ value: Double, _ base: Double, upIsGood: Bool?) {
         self.title = title; self.value = value; self.base = base; self.upIsGood = upIsGood
     }
     var body: some View {
@@ -195,10 +236,10 @@ struct Compare: View {
             HStack(spacing: 6) {
                 Text(TTTime.duration(value)).monospacedDigit()
                 if abs(d) >= 300 {
-                    let good = (d > 0) == upIsGood
+                    let tint: Color = upIsGood.map { (d > 0) == $0 ? .green : .red } ?? .secondary
                     Label(TTTime.duration(abs(d)), systemImage: d > 0 ? "arrow.up" : "arrow.down")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(good ? .green : .red)
+                        .foregroundStyle(tint)
                 } else {
                     Text("as usual").font(.caption).foregroundStyle(.secondary)
                 }
@@ -211,7 +252,14 @@ struct Compare: View {
 private struct WhereItWentSection: View {
     enum By: String, CaseIterable { case categories = "Categories", apps = "Apps", sites = "Sites" }
     let sum: TTSummary.Day
-    @State private var by = By.categories
+    @State private var by: By
+
+    /// Opens on apps while the relay leaves most time uncategorized.
+    init(sum: TTSummary.Day) {
+        self.sum = sum
+        let unc = sum.by_top_category.first { $0.name == "Uncategorized" || $0.name.isEmpty }?.seconds ?? 0
+        _by = State(initialValue: unc > sum.attention_seconds / 2 ? .apps : .categories)
+    }
 
     var body: some View {
         let items: [TTNamed] = switch by {
@@ -303,8 +351,10 @@ struct FusedDay {
     var visits: [Visit] = []
     var stories: [DayStory] = []
     var summary: TTSummary.Day?
-    /// Average productive and distracting seconds over the 7 days before.
-    var baseline: (productive: Double, distracting: Double)?
+    /// How the bars split, decided over this day and the week before.
+    var split = Split([])
+    /// Average seconds per day of split.compared's keys over the 7 days before (3+ days of data).
+    var baseline: [String: Double] = [:]
     var moving = 0.0
     var errors: [String] = []
 
@@ -346,12 +396,9 @@ struct FusedDay {
         do {
             let all = try await sums.days
             out.summary = all.first { $0.day == day }
+            out.split = Split(all)
             let before = all.filter { $0.day < day && $0.attention_seconds > 0 }
-            if before.count >= 3 {
-                let n = Double(before.count)
-                out.baseline = (before.reduce(0) { $0 + ($1.by_rating["productive"] ?? 0) } / n,
-                                before.reduce(0) { $0 + ($1.by_rating["distracting"] ?? 0) } / n)
-            }
+            if before.count >= 3 { out.baseline = out.split.average(before) }
         } catch { out.errors.append("Screen time totals: \(error.localizedDescription)") }
 
         do { out.stories = try await story.stories } catch { out.errors.append("Story: \(error.localizedDescription)") }

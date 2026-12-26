@@ -29,19 +29,20 @@ struct TrendsView: View {
                 }
                 if let error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
                 if !recent.isEmpty {
+                    let split = Split(recent)
                     Section {
-                        DailyChart(days: recent, open: open)
+                        DailyChart(days: recent, split: split, open: open)
                     } header: {
                         Text("Screen time per day")
                     } footer: {
-                        Text("Green productive, blue neutral, red distracting, gray unrated. Tap a bar to open that day.")
+                        Text(split.note + " Tap a bar to open that day.")
                     }
-                    comparison
+                    comparison(split)
                     sleepSection(recent)
                     TopCategories(days: recent)
                     Section("Days") {
                         ForEach(recent.reversed()) { d in
-                            Button { open(d.day) } label: { DaySummaryRow(day: d) }
+                            Button { open(d.day) } label: { DaySummaryRow(day: d, split: split) }
                                 .tint(.primary)
                         }
                     }
@@ -55,14 +56,16 @@ struct TrendsView: View {
     }
 
     /// Averages per day, against the period before.
-    @ViewBuilder private var comparison: some View {
+    @ViewBuilder private func comparison(_ split: Split) -> some View {
         let now = Avg(recent), before = earlier.count >= 3 ? Avg(earlier) : nil
+        let nowSplit = split.average(recent), beforeSplit = earlier.count >= 3 ? split.average(earlier) : [:]
         Section {
-            row("Productive", now.productive, before?.productive, upIsGood: true)
-            row("Distracting", now.distracting, before?.distracting, upIsGood: false)
             row("All screens", now.total, before?.total, upIsGood: false)
-            LabeledContent("Longest focus", value: TTTime.duration(now.focus))
-            LabeledContent("Phone unlocks", value: "\(Int(now.unlocks.rounded()))")
+            ForEach(split.compared, id: \.key) { c in
+                row(c.label, nowSplit[c.key] ?? 0, beforeSplit[c.key], upIsGood: c.upIsGood)
+            }
+            row("Phone unlocks", now.unlocks, before?.unlocks, upIsGood: false, count: true)
+            if split.rated { LabeledContent("Longest focus", value: TTTime.duration(now.focus)) }
         } header: {
             Text("Average day")
         } footer: {
@@ -70,8 +73,23 @@ struct TrendsView: View {
         }
     }
 
-    @ViewBuilder private func row(_ t: String, _ v: Double, _ b: Double?, upIsGood: Bool) -> some View {
-        if let b { Compare(t, v, b, upIsGood: upIsGood) } else { LabeledContent(t, value: TTTime.duration(v)) }
+    @ViewBuilder private func row(_ t: String, _ v: Double, _ b: Double?, upIsGood: Bool?, count: Bool = false) -> some View {
+        if count {
+            LabeledContent(t) {
+                HStack(spacing: 6) {
+                    Text("\(Int(v.rounded()))").monospacedDigit()
+                    if let b, abs(v - b) >= 1 {
+                        Label("\(Int(abs(v - b).rounded()))", systemImage: v > b ? "arrow.up" : "arrow.down")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(upIsGood.map { (v > b) == $0 ? Color.green : Color.red } ?? .secondary)
+                    }
+                }
+            }
+        } else if let b {
+            Compare(t, v, b, upIsGood: upIsGood)
+        } else {
+            LabeledContent(t, value: TTTime.duration(v))
+        }
     }
 
     /// Sleep and recovery per morning, from WHOOP.
@@ -130,14 +148,12 @@ struct TrendsView: View {
 }
 
 private struct Avg {
-    var productive = 0.0, distracting = 0.0, total = 0.0, focus = 0.0, unlocks = 0.0
+    var total = 0.0, focus = 0.0, unlocks = 0.0
     init(_ days: [TTSummary.Day]) {
         let used = days.filter { $0.attention_seconds > 0 }
         guard !used.isEmpty else { return }
         let n = Double(used.count)
         for d in used {
-            productive += (d.by_rating["productive"] ?? 0) / n
-            distracting += (d.by_rating["distracting"] ?? 0) / n
             total += d.attention_seconds / n
             focus += d.longest_productive_streak_seconds / n
             unlocks += Double(d.phone_unlocks) / n
@@ -147,6 +163,7 @@ private struct Avg {
 
 private struct DailyChart: View {
     let days: [TTSummary.Day]
+    let split: Split
     let open: (String) -> Void
 
     private struct Piece: Identifiable {
@@ -160,14 +177,13 @@ private struct DailyChart: View {
     var body: some View {
         let pieces: [Piece] = days.flatMap { d -> [Piece] in
             guard let date = TTArchive.date(ofDay: d.day) else { return [] }
-            let r = Rating.folded(d.by_rating)
-            return Rating.order.compactMap { k in r[k].map { Piece(date: date, day: d.day, rating: k, hours: $0 / 3600) } }
+            return split.parts(d).map { Piece(date: date, day: d.day, rating: $0.label, hours: $0.seconds / 3600) }
         }
         Chart(pieces) { p in
             BarMark(x: .value("Day", p.date, unit: .day), y: .value("Hours", p.hours))
-                .foregroundStyle(by: .value("Rating", Rating.name(p.rating)))
+                .foregroundStyle(by: .value("Split", p.rating))
         }
-        .chartForegroundStyleScale(domain: Rating.order.map(Rating.name), range: Rating.order.map(Rating.color))
+        .chartForegroundStyleScale(domain: split.legend.map(\.label), range: split.legend.map(\.color))
         .chartLegend(.hidden)
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: days.count > 7 ? 2 : 1)) { _ in
@@ -194,11 +210,18 @@ private struct TopCategories: View {
     var body: some View {
         var totals: [String: Double] = [:]
         for d in days { for c in d.by_top_category { totals[c.name, default: 0] += c.seconds } }
+        let all = days.reduce(0) { $0 + $1.attention_seconds }
+        // While the relay leaves most time uncategorized, rank apps instead.
+        let byApps = (totals["Uncategorized"] ?? 0) > all / 2
+        if byApps {
+            totals = [:]
+            for d in days { for a in d.top_apps { totals[a.name, default: 0] += a.seconds } }
+        }
         let n = Double(max(1, days.filter { $0.attention_seconds > 0 }.count))
         let top = totals.sorted { $0.value > $1.value }.prefix(8).map { TTNamed(name: $0.key, seconds: $0.value / n) }
         return Group {
             if !top.isEmpty {
-                Section("Where it goes, per day") {
+                Section(byApps ? "Top apps, per day" : "Where it goes, per day") {
                     Chart(top) { item in
                         BarMark(x: .value("Minutes", item.seconds / 60), y: .value("Category", item.name.isEmpty ? "?" : item.name))
                             .annotation(position: .trailing) {
@@ -215,6 +238,7 @@ private struct TopCategories: View {
 
 private struct DaySummaryRow: View {
     let day: TTSummary.Day
+    let split: Split
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -222,9 +246,9 @@ private struct DaySummaryRow: View {
                 Spacer()
                 Text(TTTime.duration(day.attention_seconds)).font(.headline.monospacedDigit())
             }
-            RatingBar(byRating: Rating.folded(day.by_rating), total: day.attention_seconds)
-            Text("\(day.phone_unlocks) unlocks · focus \(TTTime.duration(day.longest_productive_streak_seconds))"
-                 + (day.by_top_category.first.map { " · mostly \($0.name)" } ?? ""))
+            SplitBar(parts: split.parts(day), total: day.attention_seconds)
+            Text((["\(day.phone_unlocks) unlocks"]
+                  + split.parts(day).map { "\($0.label) \(TTTime.duration($0.seconds))" }).joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.vertical, 2)
