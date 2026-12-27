@@ -121,7 +121,7 @@ struct Check: Identifiable {
     let fix: String
     var id: String { title }
 
-    static func all(latest: [String: Date], coverage: TTCoverage?, whoopSync: Date?) -> [Check] {
+    @MainActor static func all(latest: [String: Date], coverage: TTCoverage?, whoopSync: Date?) -> [Check] {
         let days = coverage?.lastDays(7) ?? []
         func count(_ kinds: [String]) -> [Int]? {
             coverage == nil ? nil : days.map { d in kinds.reduce(0) { $0 + (d?.ios[$1] ?? 0) } }
