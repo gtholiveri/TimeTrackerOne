@@ -127,8 +127,11 @@ struct Check: Identifiable {
             coverage == nil ? nil : days.map { d in kinds.reduce(0) { $0 + (d?.ios[$1] ?? 0) } }
         }
         func relay(_ key: String) -> Date? { TTTime.parse(coverage?.last_received[key]) }
-        func make(_ title: String, _ icon: String, _ last: Date?, within hours: Double, _ perDay: [Int]?,
+        func make(_ title: String, _ icon: String, _ local: Date?, within hours: Double, _ perDay: [Int]?,
                   _ fix: String, off: Bool = false) -> Check {
+            // Without a local line (a reinstall, or a source only the relay sees), the relay counting
+            // some today means it's arriving: use when the relay last heard from the phone.
+            let last = local ?? ((perDay?.last ?? 0) > 0 ? relay("ios") : nil)
             let fresh = last.map { Date().timeIntervalSince($0) < hours * 3600 } ?? false
             return Check(title: title, icon: icon, last: last, state: off ? .off : fresh ? .ok : .bad,
                          perDay: perDay, fix: fix)
