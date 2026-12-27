@@ -13,7 +13,11 @@ struct TTRelayClient {
         var errorDescription: String? {
             switch self {
             case .noRelay: return "No relay URL yet. TT Watch fills it in the first time it runs."
-            case let .http(code, body): return "Relay answered HTTP \(code): \(body.prefix(200))"
+            case let .http(code, body):
+                // A web page (the proxy's 404 for a route this relay doesn't have yet) says nothing useful.
+                let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.hasPrefix("<") || text.isEmpty ? "Relay answered HTTP \(code)"
+                    : "Relay answered HTTP \(code): \(text.prefix(200))"
             }
         }
     }

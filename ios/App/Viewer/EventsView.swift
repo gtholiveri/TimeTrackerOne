@@ -118,7 +118,11 @@ struct EventsSection: View {
             created = TTTime.parse(got.created)
             error = nil
         } catch {
-            self.error = "Couldn't name the events: \(error.localizedDescription)"
+            if case TTRelayClient.Failure.http(404, _) = error {
+                self.error = "The relay doesn't name events yet (it needs updating)."
+            } else {
+                self.error = "Couldn't name the events: \(error.localizedDescription)"
+            }
         }
     }
 
