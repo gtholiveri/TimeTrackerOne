@@ -2,8 +2,8 @@
 coming in?" without pulling every raw line.
 
 For each day: line counts per source and kind (phone open/close, TT Watch
-start/change/beat/end, loc/visit/locpause, motion; Safari records), the
-devices seen, and the newest line. Plus every TT Watch run (run id, device,
+start/change/beat/end, loc/visit/locpause, motion; Safari records; your
+Claude messages), the devices seen, and the newest line. Plus every TT Watch run (run id, device,
 first and last line, how many lines, whether it reached its end line), which
 shows when the watcher was running and when iOS stopped it.
 """
@@ -58,11 +58,31 @@ def coverage(store, days: float = 7, tz: str = "America/Los_Angeles", now: datet
                 r["lines"] += 1
                 r["ended"] = r["ended"] or kind == "end"
 
+    # Claude transcripts (synced from the laptop every 10 minutes): your messages per day.
+    claude_days: dict[str, int] = defaultdict(int)
+    try:
+        with store.lock:
+            rows = store.db.execute("SELECT ts, received FROM claude WHERE ts >= ? AND who = 'you'",
+                                    (since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),)).fetchall()
+    except Exception:  # no claude table yet
+        rows = []
+    for ts_text, received in rows:
+        try:
+            ts = datetime.fromisoformat(str(ts_text).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        day(ts)
+        claude_days[ts.astimezone(tzone).date().isoformat()] += 1
+        last_received["claude"] = max(last_received.get("claude", 0), received or 0)
+
     out_days = []
     for key in sorted(per_day):
         d = per_day[key]
         out_days.append({"day": key, "ios": dict(sorted(d["ios"].items())), "ios_total": sum(d["ios"].values()),
-                         "safari": d["safari"], "devices": sorted(d["devices"]), "newest": d["newest"]})
+                         "safari": d["safari"], "claude": claude_days.get(key, 0),
+                         "devices": sorted(d["devices"]), "newest": d["newest"]})
     watch = sorted(runs.values(), key=lambda r: r["first"])
     for r in watch:
         r["hours"] = round((datetime.fromisoformat(r["last"]) - datetime.fromisoformat(r["first"])).total_seconds()

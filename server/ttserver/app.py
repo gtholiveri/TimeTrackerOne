@@ -29,6 +29,7 @@ revokes it alone:
     GET  /tt/claude/blocks?key=KEY[&days=1|&start=..&end=..][&tz=..]
         Every stretch spent in Claude with the sessions, what was typed, and a
         label, summary and kind of what was actually going on.
+    GET  /tt/events?day=..[&refresh=1]   the day as named events (refresh: full key)
     GET  /tt/story?key=KEY[&day=YYYY-MM-DD][&refresh=1]
         The story of the day (today by default), written from all of its
         data at midday and once you're verifiably asleep, newest first. refresh=1 (not with a read
@@ -80,7 +81,7 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import activity, awsync, blocking as blockmod, claudelog, coverage, daystory, mcp
+from . import activity, awsync, blocking as blockmod, claudelog, coverage, daystory, events, mcp
 from .whoop import Whoop
 from .fusion import fuse
 from .labels import Labeler
@@ -279,6 +280,23 @@ class Relay:
                 self.last_error = f"{type(e).__name__}: {e}"
                 log("aw sync failed:", self.last_error)
                 time.sleep(5)
+
+
+def laptop_last(relay: Relay) -> dict[str, str]:
+    """Each laptop's newest ActivityWatch window event, as its bucket's last_updated (UTC ISO)."""
+    if relay.aw is None:
+        return {}
+    try:
+        buckets = relay.aw.buckets()
+    except Exception:
+        return {}
+    out = {}
+    for d in activity.discover(buckets):
+        if d.kind == "desktop" and d.window:
+            last = buckets.get(d.window, {}).get("last_updated")
+            if last:
+                out[d.host] = last
+    return out
 
 
 def state_json(relay: Relay, hours: float) -> dict:
@@ -567,10 +585,27 @@ def make_handler(relay: Relay, key: str, aw_url: str, aw_api_key: str | None, in
                     return self.challenge()
                 q = self.query()
                 try:
-                    return self.send(200, coverage.coverage(relay.store, min(float(q.get("days", 7)), 90),
-                                                            q.get("tz") or "America/Los_Angeles"))
+                    out = coverage.coverage(relay.store, min(float(q.get("days", 7)), 90),
+                                            q.get("tz") or "America/Los_Angeles")
                 except ValueError as e:
                     return self.send(400, f"{e}\n")
+                out["laptops"] = laptop_last(relay)
+                return self.send(200, out)
+            if path == "/tt/events":
+                if not self.authorized(read=True):
+                    return self.challenge()
+                q = self.query()
+                day = q.get("day") or daystory.today(datetime.now(timezone.utc))
+                if q.get("refresh") == "1":
+                    if self.agent is not None:
+                        return self.send(403, "a read key can't make events\n")
+                    if relay.aw is None or labeler is None:
+                        return self.send(503, "no ActivityWatch or no LLM provider\n")
+                    try:
+                        events.make(relay, whoop, labeler, day)
+                    except Exception as e:
+                        return self.send(502, f"{type(e).__name__}: {e}\n")
+                return self.send(200, {"day": day, **(events.latest(relay.store, day) or {"events": []})})
             if path == "/tt/lines":
                 if not self.authorized(read=True):
                     return self.challenge()

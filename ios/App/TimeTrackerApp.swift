@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 struct TimeTrackerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
-    @State private var tab = "day"
+    @State private var tab = "status"
     /// The day the Day tab shows; Trends can set it.
     @State private var day = TTArchive.dayKey(Date())
 
@@ -72,11 +72,11 @@ struct TimeTrackerApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $tab) {
+                StatusView().tabItem { Label("Status", systemImage: "checkmark.circle") }.tag("status")
                 FusedDayView(day: $day).tabItem { Label("Day", systemImage: "calendar.day.timeline.left") }.tag("day")
                 TrendsView(open: { day = $0; tab = "day" })
                     .tabItem { Label("Trends", systemImage: "chart.bar.xaxis") }.tag("trends")
                 BlockView().tabItem { Label("Block", systemImage: "hand.raised") }.tag("block")
-                StatusView().tabItem { Label("Status", systemImage: "checkmark.circle") }.tag("status")
             }
         }
         .onChange(of: phase) { _, now in

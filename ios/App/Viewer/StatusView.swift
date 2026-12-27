@@ -1,6 +1,7 @@
-// The "Status" tab: is everything still recording, and is it reaching the
-// relay? Every one-time setting (permissions, heart rate, Safari, blocking
-// deciders, the relay, TT Watch) is one tap down, and so are the debug views.
+// The "Status" tab, the first one: is every source still recording and
+// reaching the relay (phone shortcuts and sensors, TT Safari, the laptop,
+// Claude, WHOOP), with the last 7 days' counts. Every one-time setting is one
+// tap down, and so are the debug views.
 
 import Charts
 import SwiftUI
@@ -9,30 +10,23 @@ struct StatusView: View {
     @ObservedObject private var engine = TTBlockEngine.shared
     @State private var latest: [String: Date] = [:]
     @State private var coverage: TTCoverage?
+    @State private var whoopSync: Date?
     @State private var relayError: String?
     @State private var pending = 0
-    /// What this phone records itself, by line kind, and how stale is too stale.
-    private static let sources: [(title: String, icon: String, kinds: [String], staleAfter: TimeInterval)] = [
-        ("App switches", "apps.iphone", ["open", "close"], 6 * 3600),
-        ("Lock and unlock", "lock", ["lockstate"], 6 * 3600),
-        ("Location", "location", ["loc", "visit"], 12 * 3600),
-        ("Motion", "figure.walk", ["motion"], 12 * 3600),
-        ("Heart rate", "heart", ["hr"], 30 * 60),
-    ]
 
     var body: some View {
         NavigationStack {
             List {
+                let checks = Check.all(latest: latest, coverage: coverage, whoopSync: whoopSync)
+                let bad = checks.filter { $0.state == .bad }
                 Section {
-                    ForEach(Self.sources, id: \.title) { s in
-                        let last = s.kinds.compactMap { latest[$0] }.max()
-                        SourceRow(title: s.title, icon: s.icon, last: last,
-                                  ok: last.map { Date().timeIntervalSince($0) < s.staleAfter })
-                    }
-                } header: {
-                    Text("Recording on this phone")
+                    Label(bad.isEmpty ? "Everything is arriving" : "\(bad.count) need\(bad.count == 1 ? "s" : "") a look",
+                          systemImage: bad.isEmpty ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .font(.headline)
+                        .foregroundStyle(bad.isEmpty ? .green : .orange)
+                    ForEach(checks) { CheckRow(check: $0, days: coverage?.lastDays(7) ?? []) }
                 } footer: {
-                    Text("Red means nothing new for a while. Heart rate needs the strap nearby with Heart Rate Broadcast on.")
+                    Text("Each row: when it last recorded, and the lines the relay got on each of the last 7 days (today on the right). Tap a red one for what to check.")
                 }
 
                 Section {
@@ -41,16 +35,10 @@ struct StatusView: View {
                     if !TTSettings.lastError.isEmpty {
                         Text(TTSettings.lastError).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if let last = coverage?.last_received {
-                        ForEach(last.keys.sorted(), id: \.self) { k in
-                            LabeledContent("Relay heard from \(k == "ios" ? "phone" : k)",
-                                           value: TTTime.ago(TTTime.parse(last[k])))
-                        }
-                    }
-                    if let relayError { Text(relayError).font(.footnote).foregroundStyle(.secondary) }
+                    if let relayError { Text("Relay: \(relayError)").font(.footnote).foregroundStyle(.red) }
                     Button("Upload now") { Task { await TTLog.shared.flush(); await refresh() } }
                 } header: {
-                    Text("Relay")
+                    Text("Uploads")
                 } footer: {
                     Text("Everything is kept on the phone first and uploads in the background when there's signal.")
                 }
@@ -94,9 +82,14 @@ struct StatusView: View {
         pending = await TTLog.shared.pendingCount()
         latest = await Task.detached(priority: .utility) { Self.latestByKind() }.value
         do {
-            coverage = try await TTRelayClient.fromSettings()
-                .decode(TTCoverage.self, "tt/coverage", ["days": "8", "tz": TimeZone.current.identifier])
+            let client = try TTRelayClient.fromSettings()
+            async let cov = client.decode(TTCoverage.self, "tt/coverage", ["days": "8", "tz": TimeZone.current.identifier])
+            async let w = client.json("tt/whoop/status")
+            coverage = try await cov
             relayError = nil
+            if let st = (try? await w) as? [String: Any], let t = st["last_sync"] as? Double {
+                whoopSync = Date(timeIntervalSince1970: t)
+            }
         } catch {
             relayError = error.localizedDescription
         }
@@ -116,21 +109,95 @@ struct StatusView: View {
     }
 }
 
-private struct SourceRow: View {
+/// One source of data and whether it's arriving.
+struct Check: Identifiable {
+    enum Health { case ok, bad, off }
     let title: String
     let icon: String
     let last: Date?
-    let ok: Bool?
-    var body: some View {
-        LabeledContent {
-            HStack(spacing: 6) {
-                Text(TTTime.ago(last))
-                Image(systemName: ok == true ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(ok == true ? .green : .red)
-            }
-        } label: {
-            Label(title, systemImage: icon)
+    let state: Health
+    /// Lines (or records) per day, oldest first, matching coverage.lastDays.
+    let perDay: [Int]?
+    let fix: String
+    var id: String { title }
+
+    static func all(latest: [String: Date], coverage: TTCoverage?, whoopSync: Date?) -> [Check] {
+        let days = coverage?.lastDays(7) ?? []
+        func count(_ kinds: [String]) -> [Int]? {
+            coverage == nil ? nil : days.map { d in kinds.reduce(0) { $0 + (d?.ios[$1] ?? 0) } }
         }
+        func relay(_ key: String) -> Date? { TTTime.parse(coverage?.last_received[key]) }
+        func make(_ title: String, _ icon: String, _ last: Date?, within hours: Double, _ perDay: [Int]?,
+                  _ fix: String, off: Bool = false) -> Check {
+            let fresh = last.map { Date().timeIntervalSince($0) < hours * 3600 } ?? false
+            return Check(title: title, icon: icon, last: last, state: off ? .off : fresh ? .ok : .bad,
+                         perDay: perDay, fix: fix)
+        }
+        let laptop = coverage?.laptops?.values.compactMap { TTTime.parse($0) }.max()
+        return [
+            make("App open/close shortcuts", "apps.iphone", latest["open"].map { max($0, latest["close"] ?? $0) } ?? latest["close"],
+                 within: 6, count(["open", "close"]),
+                 "The two automations (Get Current App, then Log App Opened or Closed) haven't run. In Shortcuts > Automation check both are on and set to Run Immediately. If a banner says TimeTracker is restricted, add it to Screen Time > Always Allowed."),
+            make("Lock and unlock", "lock", latest["lockstate"], within: 6, count(["lockstate"]),
+                 "Recorded by the app itself whenever it's running. Open TimeTracker once; if it stays red, the app isn't being woken (check location is Always)."),
+            make("Location", "location", [latest["loc"], latest["visit"]].compactMap { $0 }.max(), within: 12,
+                 count(["loc", "visit"]),
+                 "Needs Location set to Always (Status > Setup > Location and motion)."),
+            make("Motion", "figure.walk", latest["motion"], within: 12, count(["motion"]),
+                 "Needs Motion & Fitness allowed (Status > Setup > Location and motion)."),
+            make("Heart rate", "heart", latest["hr"], within: 0.5, count(["hr"]),
+                 "Turn on Heart Rate Broadcast in the WHOOP app and keep the strap near the phone, then Status > Setup > Heart rate.",
+                 off: !TTHeart.shared.enabled),
+            make("TT Safari", "safari", relay("safari"), within: 24,
+                 coverage == nil ? nil : days.map { $0?.safari ?? 0 },
+                 "Settings > Apps > Safari > Extensions > TT Safari: on, All Websites: Allow. Red is also normal after a day without Safari."),
+            make("Laptop (ActivityWatch)", "laptopcomputer", laptop, within: 24, nil,
+                 "ActivityWatch on the laptop hasn't synced to the relay. Check its tray icon is running and the laptop has been on."),
+            make("Claude transcripts", "bubble.left.and.text.bubble.right", relay("claude"), within: 48,
+                 coverage == nil ? nil : days.map { $0?.claude ?? 0 },
+                 "The laptop's Claude sync (every 10 minutes) hasn't sent anything. Red is normal if you haven't used Claude on the laptop."),
+            make("WHOOP", "heart.text.square", whoopSync, within: 36, nil,
+                 "The relay's WHOOP pull hasn't run. It may need reconnecting at the relay's /tt/whoop/connect."),
+            make("Relay heard from phone", "antenna.radiowaves.left.and.right", relay("ios"), within: 6, nil,
+                 "Uploads aren't reaching the relay. Check the error under Uploads, or tap Upload now."),
+        ]
+    }
+}
+
+private struct CheckRow: View {
+    let check: Check
+    let days: [TTCoverage.Day?]
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(check.title, systemImage: check.icon)
+                Spacer()
+                Text(check.state == .off ? "off" : TTTime.ago(check.last))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Image(systemName: check.state == .ok ? "checkmark.circle.fill"
+                      : check.state == .off ? "minus.circle" : "exclamationmark.circle.fill")
+                    .foregroundStyle(check.state == .ok ? Color.green : check.state == .off ? Color.secondary : Color.red)
+            }
+            if let per = check.perDay {
+                HStack(spacing: 3) {
+                    ForEach(Array(per.enumerated()), id: \.offset) { _, n in
+                        Text(n == 0 ? "–" : n >= 1000 ? "\(n / 1000)k" : "\(n)")
+                            .font(.caption2.monospacedDigit())
+                            .frame(maxWidth: .infinity, minHeight: 18)
+                            .background((n == 0 ? Color.red : Color.green).opacity(n == 0 ? 0.15 : 0.2),
+                                        in: RoundedRectangle(cornerRadius: 3))
+                    }
+                }
+                .padding(.leading, 32)
+            }
+            if open && check.state == .bad {
+                Text(check.fix).font(.footnote).foregroundStyle(.secondary).padding(.leading, 32)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation { open.toggle() } }
     }
 }
 
@@ -359,6 +426,7 @@ private struct CoverageRow: View {
                 Chip("motion", cov.ios["motion"] ?? 0)
                 Chip("hr", cov.ios["hr"] ?? 0)
                 Chip("safari", cov.safari)
+                Chip("claude", cov.claude ?? 0)
             }
             .font(.caption)
         }

@@ -141,9 +141,25 @@ def _stretches(segs: list[dict], tz) -> list[dict]:
     return rows
 
 
+def _place_names(lines: list[dict]) -> list[tuple[float, float, str]]:
+    """(lat, lon, name) from the phone's kind=placename lines: it looks visits up in Apple Maps and
+    writes what it found (a business or landmark, else the street)."""
+    out = []
+    for d in lines:
+        if d.get("kind") != "placename" or not d.get("name"):
+            continue
+        try:
+            out.append((float(d["lat"]), float(d["lon"]), d["name"]))
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
 def _places(lines: list[dict], tz) -> list[dict]:
-    """Visits as place A, B, ... (same place = within ~150 m), with times. No coordinates."""
+    """Visits as place A, B, ... (same place = within ~150 m), with times, and the place's name when
+    the phone looked it up. No coordinates."""
     places: list[tuple[float, float]] = []
+    names = _place_names(lines)
     out = []
     for d in lines:
         if d.get("kind") != "visit":
@@ -158,8 +174,12 @@ def _places(lines: list[dict], tz) -> list[dict]:
             idx = len(places) - 1
         name = chr(ord("A") + idx) if idx < 26 else f"#{idx + 1}"
         arrive, depart = parse_ts(d.get("arrive")), parse_ts(d.get("depart"))
-        out.append({"place": name, "arrive": arrive.astimezone(tz).strftime("%H:%M") if arrive else "?",
-                    "depart": depart.astimezone(tz).strftime("%H:%M") if depart else "still there"})
+        row = {"place": name, "arrive": arrive.astimezone(tz).strftime("%H:%M") if arrive else "?",
+               "depart": depart.astimezone(tz).strftime("%H:%M") if depart else "still there"}
+        near = [(abs(a - lat) + abs(b - lon), n) for a, b, n in names if abs(a - lat) < 0.0014 and abs(b - lon) < 0.0018]
+        if near:
+            row["name"] = min(near)[1]
+        out.append(row)
     return out
 
 

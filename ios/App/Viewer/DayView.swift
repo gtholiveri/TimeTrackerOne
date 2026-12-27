@@ -1,6 +1,6 @@
-// The "Day" tab: how one day went. First the verdict (productive against
-// distracting, compared with the week before), then the story, the lanes and
-// where the time went. Everything else about the day is one tap down, and all
+// The "Day" tab: how one day went. First the verdict (time on screens,
+// compared with the week before), then what happened as named events, the
+// story and where the time went. Everything else about the day is one tap down, and all
 // of it follows the day picked here (the Trends tab can pick it too).
 
 import Charts
@@ -10,22 +10,14 @@ struct FusedDayView: View {
     @Binding var day: String
     @State private var data = FusedDay.empty
     @State private var loading = false
-    @State private var picked: FusedDay.Bar?
 
     var body: some View {
         NavigationStack {
             List {
                 Section { DayPicker(day: $day) }
                 VerdictSection(data: data)
+                EventsSection(day: day, data: data)
                 StorySection(day: day, stories: $data.stories)
-                Section {
-                    LanesChart(data: data, picked: $picked)
-                    if let b = picked { PickedBar(bar: b) }
-                } header: {
-                    Text("Timeline")
-                } footer: {
-                    Text("Tap a bar for what it was.")
-                }
                 if let sum = data.summary { WhereItWentSection(sum: sum) }
                 details
                 if !data.errors.isEmpty {
@@ -44,6 +36,9 @@ struct FusedDayView: View {
     /// One row per kind of detail, each with its headline number.
     @ViewBuilder private var details: some View {
         Section("Details") {
+            NavigationLink { LanesView(data: data) } label: {
+                DetailRow("Every source on one timeline", "calendar.day.timeline.left", nil)
+            }
             NavigationLink { TimelineView(day: day) } label: {
                 DetailRow("Every stretch of activity", "list.bullet.rectangle",
                           data.summary.map { TTTime.duration($0.attention_seconds) })
@@ -69,8 +64,29 @@ struct FusedDayView: View {
     private func load() async {
         loading = true
         defer { loading = false }
-        picked = nil
+        // Look up names for the day's places alongside (new spots only; the names reach the
+        // relay with the next upload, for the next naming of the events).
+        async let naming: Void = TTPlaces.nameVisits(day: day)
         data = await FusedDay.load(day)
+        await naming
+    }
+}
+
+/// The lanes chart (screen per device, Claude, places, moving, sleep, workouts) on its own page.
+private struct LanesView: View {
+    let data: FusedDay
+    @State private var picked: FusedDay.Bar?
+    var body: some View {
+        List {
+            Section {
+                LanesChart(data: data, picked: $picked)
+                if let b = picked { PickedBar(bar: b) }
+            } footer: {
+                Text("Tap a bar for what it was.")
+            }
+        }
+        .navigationTitle("Timeline")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

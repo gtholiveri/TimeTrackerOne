@@ -75,6 +75,8 @@ struct TTCoverage: Decodable {
         let ios: [String: Int]
         let ios_total: Int
         let safari: Int
+        /// Your Claude messages that day (relays from before 2026-12-27 don't send it).
+        let claude: Int?
         let devices: [String]
         let newest: String?
         var id: String { day }
@@ -93,6 +95,16 @@ struct TTCoverage: Decodable {
     let last_received: [String: String]
     let days: [Day]
     let watch_runs: [Run]
+    /// Each laptop's newest ActivityWatch window event.
+    let laptops: [String: String]?
+
+    /// The last n local days, oldest first, nil where the relay has nothing.
+    func lastDays(_ n: Int) -> [Day?] {
+        (0..<n).reversed().map { back in
+            let key = TTArchive.dayKey(Calendar.current.date(byAdding: .day, value: -back, to: Date())!)
+            return days.first { $0.day == key }
+        }
+    }
 }
 
 struct TTNamed: Decodable, Identifiable, Hashable {
