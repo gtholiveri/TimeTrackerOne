@@ -88,6 +88,7 @@ struct TimeTrackerApp: App {
                     tab = "block"
                 }
                 TTSensors.shared.catchUpMotion()
+                TTHeart.shared.retry()
                 Task { await TTLog.shared.flush() }
             }
         }

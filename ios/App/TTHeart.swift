@@ -30,6 +30,13 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     static let hrService = CBUUID(string: "180D")
     static let hrMeasurement = CBUUID(string: "2A37")
+    /// WHOOP's own services (5.0/MG and 4.0). The strap is already connected to
+    /// the phone by the WHOOP app and doesn't advertise to the same phone, so
+    /// scanning never finds it; asking iOS for connected peripherals that carry
+    /// one of these (or the common Device Information / Battery services) does.
+    static let whoopServices = [CBUUID(string: "FD4B0001-CCE1-4033-93CE-002D5875F58A"),
+                                CBUUID(string: "61080001-8D6D-82B8-614A-1C8CB0F8DCC6")]
+    static let commonServices = [CBUUID(string: "180A"), CBUUID(string: "180F")]
     private static let restoreID = "com.gtholiveri.timetracker.heart"
     private static let enabledKey = "hrEnabled"
     private static let sensorKey = "hrSensorID"
@@ -57,6 +64,7 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     /// The Setup button: asks for Bluetooth and starts looking for a sensor.
     func enable() {
         UserDefaults.standard.set(true, forKey: Self.enabledKey)
+        link("enabled")
         if central == nil { makeCentral() } else { connectOrScan() }
     }
 
@@ -110,19 +118,37 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             use(known)
             return
         }
-        // 2. A sensor already connected to the phone (the WHOOP app's own link).
-        let connected = central.retrieveConnectedPeripherals(withServices: [Self.hrService])
-        if let s = connected.first(where: Self.isWhoop) ?? connected.first {
+        // 2. A sensor already connected to the phone: the WHOOP app's own link.
+        //    The strap doesn't advertise to a phone it's connected to, so this
+        //    is how a WHOOP on the same phone is found.
+        let hr = central.retrieveConnectedPeripherals(withServices: [Self.hrService])
+        let others = central.retrieveConnectedPeripherals(withServices: Self.whoopServices + Self.commonServices)
+        if let s = (hr + others).first(where: Self.isWhoop) ?? hr.first {
             use(s)
             return
         }
-        // 3. Look for one broadcasting.
+        // 3. Look for one broadcasting (a strap, or a WHOOP not tied to this phone).
         state = "Looking for a heart rate sensor"
+        let seen = Set((hr + others).map { $0.name ?? "?" }).sorted().joined(separator: ",")
+        if lastSearchLog != seen {
+            lastSearchLog = seen
+            link("searching", [("connected", seen)])
+        }
         central.scanForPeripherals(withServices: [Self.hrService])
     }
 
+    /// The app came to the front: try again if nothing is connected.
+    func retry() {
+        guard enabled, central != nil else { return }
+        if let s = sensor, s.state == .connected { return }
+        connectOrScan()
+    }
+
+    private var lastSearchLog: String?
+
     private static func isWhoop(_ p: CBPeripheral) -> Bool {
         (p.name ?? "").localizedCaseInsensitiveContains("whoop")
+            || p.services?.contains(where: { whoopServices.contains($0.uuid) }) == true
     }
 
     private func use(_ p: CBPeripheral) {
@@ -131,8 +157,11 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         sensorName = p.name ?? "heart rate sensor"
         UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.sensorKey)
         central?.stopScan()
+        // Always go through connect: for a peripheral another app holds, iOS
+        // answers didConnect at once and the link is shared.
         if p.state == .connected {
-            p.discoverServices([Self.hrService])
+            link("found", [("how", "already-connected")])
+            central?.connect(p)
         } else {
             state = "Waiting for \(sensorName)"
             central?.connect(p)
@@ -172,6 +201,7 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 link("bt-off")
             case .unauthorized:
                 state = "Bluetooth not allowed (Settings > TimeTracker > Bluetooth)"
+                link("bt-unauthorized")
             case .unsupported:
                 state = "No Bluetooth"
             default:
@@ -196,6 +226,7 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         MainActor.assumeIsolated {
             state = "Connected to \(sensorName)"
             link("connected")
+            askedAllServices = false
             peripheral.discoverServices([Self.hrService])
         }
     }
@@ -221,16 +252,32 @@ final class TTHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
-            for s in peripheral.services ?? [] where s.uuid == Self.hrService {
+            let services = peripheral.services ?? []
+            if let s = services.first(where: { $0.uuid == Self.hrService }) {
                 peripheral.discoverCharacteristics([Self.hrMeasurement], for: s)
+                return
+            }
+            // No heart rate service on it (yet): broadcast is off on the strap,
+            // or iOS only knows part of its services. Record what it has, and
+            // look at every service once in case the filtered lookup missed it.
+            let list = services.map(\.uuid.uuidString).joined(separator: ",")
+            state = "\(sensorName) has no heart rate service. Is Broadcast Heart Rate on?"
+            link("no-hr-service", [("services", list), ("err", error?.localizedDescription ?? "")])
+            if !askedAllServices {
+                askedAllServices = true
+                peripheral.discoverServices(nil)
             }
         }
     }
+
+    private var askedAllServices = false
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         MainActor.assumeIsolated {
             for c in service.characteristics ?? [] where c.uuid == Self.hrMeasurement {
                 peripheral.setNotifyValue(true, for: c)
+                state = "Connected to \(sensorName), waiting for the first beat"
+                link("subscribed")
             }
         }
     }
